@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python --no-deps --no-build-isolation .
+    uv pip install --python /app/.venv/bin/python --no-deps .
 
 FROM python:3.14-slim AS runtime
 WORKDIR /app
