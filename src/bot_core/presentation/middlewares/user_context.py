@@ -26,11 +26,13 @@ Extension Point:
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable
 
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 from aiogram.types import User as TgUser
+from loguru import logger
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +43,30 @@ from bot_core.infrastructure.db.repos.user_repo import UserRepository
 from bot_core.infrastructure.redis.client import RedisKeys
 from bot_core.presentation.messaging.screen_manager import Responder, ScreenManager
 from bot_core.presentation.middlewares.db import HandlerResult, MiddlewareData
+
+
+def _describe_event(event: TelegramObject) -> str:
+    """Returns a concise, privacy-safe action label for structured INFO logging."""
+    inner: TelegramObject = event
+    if isinstance(event, Update):
+        if isinstance(event.callback_query, CallbackQuery):
+            inner = event.callback_query
+        elif isinstance(event.message, Message):
+            inner = event.message
+        else:
+            return "update"
+
+    if isinstance(inner, CallbackQuery):
+        return f"cb {inner.data or '-'}"
+    if isinstance(inner, Message):
+        text = inner.text
+        if text is not None:
+            stripped = text.strip()
+            if stripped.startswith("/"):
+                return f"cmd {stripped.split(maxsplit=1)[0]}"
+            return f"msg(len={len(stripped)})"
+        return "msg(media)"
+    return type(inner).__name__
 
 
 def _chat_id_from_callback(callback: CallbackQuery) -> int:
@@ -156,6 +182,13 @@ class UserContextMiddleware(BaseMiddleware):
                 timezone=self._settings.app.timezone,
             )
             await raw_session.commit()
+            logger.info(
+                "New user registered: telegram_id={}, username={}, role={}, authorized={}",
+                db_user.telegram_id,
+                db_user.username,
+                db_user.role,
+                db_user.is_authorized,
+            )
         else:
             if is_config_admin and (not db_user.is_admin or not db_user.is_authorized):
                 db_user.role = UserRole.ADMIN.value
@@ -175,4 +208,14 @@ class UserContextMiddleware(BaseMiddleware):
         data["user"] = db_user
         data["lang"] = resolved_lang
         data["responder"] = responder
-        return await handler(event, data)
+        started = time.perf_counter()
+        result = await handler(event, data)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        logger.info(
+            "User {} (@{}) -> {} ({:.1f} ms)",
+            db_user.telegram_id,
+            db_user.username or "-",
+            _describe_event(event),
+            elapsed_ms,
+        )
+        return result

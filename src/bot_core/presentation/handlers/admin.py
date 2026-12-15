@@ -33,6 +33,7 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot_core.application.broadcast import BroadcastService
@@ -465,6 +466,7 @@ async def cb_toggle_ban(
     await repo.set_banned(target.telegram_id, is_banned=new_ban)
     target.is_banned = new_ban
     await session.commit()
+    logger.info("Admin {} set is_banned={} for user {}", user.telegram_id, new_ban, target.telegram_id)
     status_label = (
         responder.l10n.admin.status_banned
         if new_ban
@@ -513,6 +515,7 @@ async def cb_toggle_user(
     await repo.set_authorized(target.telegram_id, is_authorized=new_status)
     target.is_authorized = new_status
     await session.commit()
+    logger.info("Admin {} set is_authorized={} for user {}", user.telegram_id, new_status, target.telegram_id)
     status_label = (
         responder.l10n.admin.status_active
         if new_status
@@ -572,6 +575,7 @@ async def cb_create_invite(
     invite_repo = InviteRepository(session)
     invite = await invite_repo.create(created_by=user.telegram_id)
     await session.commit()
+    logger.info("Admin {} created invite #{}", user.telegram_id, invite.id)
 
     me = await bot.get_me()
     bot_username = me.username if me.username is not None else "bot"
@@ -601,6 +605,8 @@ async def cb_revoke_invite(
     invite_repo = InviteRepository(session)
     revoked = await invite_repo.revoke(callback_data.target_id)
     await session.commit()
+    if revoked:
+        logger.info("Admin {} revoked invite #{}", user.telegram_id, callback_data.target_id)
     notice = responder.l10n.admin.invite_revoked if revoked else ""
     await _render_invites_screen(session=session, responder=responder, notice=notice)
 
@@ -687,9 +693,16 @@ async def cb_confirm_broadcast(
         )
         return
 
+    logger.info("Admin {} started broadcast (msg_id={})", user.telegram_id, message_id)
     report = await broadcast_service.run_copy(
         from_chat_id=from_chat_id,
         message_id=message_id,
+    )
+    logger.info(
+        "Broadcast finished: sent={}, blocked={}, failed={}",
+        report.sent,
+        report.blocked,
+        report.failed,
     )
     summary = responder.l10n.admin.broadcast_done.format(
         sent=report.sent,

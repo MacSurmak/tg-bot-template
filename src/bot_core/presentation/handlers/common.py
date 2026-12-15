@@ -29,6 +29,7 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot_core.domain.models import User
@@ -81,6 +82,7 @@ async def cmd_start_deep_link(
             await user_repo.set_authorized(user.telegram_id, is_authorized=True)
             user.is_authorized = True
             await session.commit()
+            logger.info("Invite redeemed: telegram_id={}", user.telegram_id)
             await sync_user_commands(bot, lexicon, chat_id=user.telegram_id, lang=user.lang, is_admin=user.is_admin)
             await responder.show_screen(
                 responder.l10n.common.invite_activated.format(name=safe_name),
@@ -233,6 +235,7 @@ async def cb_select_language(
     await repo.set_language(user.telegram_id, callback_data.code)
     user.lang = callback_data.code
     await session.commit()
+    logger.info("Language changed: telegram_id={}, lang={}", user.telegram_id, callback_data.code)
 
     await sync_user_commands(bot, lexicon, chat_id=user.telegram_id, lang=callback_data.code, is_admin=user.is_admin)
     new_l10n = responder.l10n_for(callback_data.code)
