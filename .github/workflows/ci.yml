@@ -15,12 +15,12 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Set up Python 3.11
-        run: uv python install 3.11
+      - name: Set up Python 3.14
+        run: uv python install 3.14
 
       - name: Install project and dev dependencies
         run: |
-          uv venv .venv --python 3.11
+          uv venv .venv --python 3.14
           uv pip install --python .venv/bin/python -e ".[dev]"
 
       - name: Ruff lint check

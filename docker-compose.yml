@@ -5,7 +5,7 @@ services:
   # throttling counters, and debounce locks. Never exposed on host ports.
   # ============================================================================
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
@@ -19,11 +19,12 @@ services:
       - bot_internal
 
   # ============================================================================
-  # Optional local PostgreSQL (enabled ONLY via `--profile local-db`)
+  # Optional local PostgreSQL 18 (enabled ONLY via `--profile local-db`)
   # Without this profile, point DB_DSN in .env to your external homelab PG 18.
+  # Note: PostgreSQL 18 official image mounts data volume at /var/lib/postgresql.
   # ============================================================================
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     profiles: ["local-db"]
     restart: unless-stopped
     environment:
@@ -31,7 +32,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-bot_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bot_pass}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s

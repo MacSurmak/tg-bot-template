@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
-FROM python:3.11-slim AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
+FROM python:3.14-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /usr/local/bin/uv
 
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 \
@@ -12,7 +12,7 @@ COPY src ./src
 RUN uv venv /app/.venv && \
     uv pip install --python /app/.venv/bin/python --no-cache .
 
-FROM python:3.11-slim AS runtime
+FROM python:3.14-slim AS runtime
 WORKDIR /app
 
 # Non-root application user (UID 10001 avoids SYS_UID_MAX warning without --system)

@@ -19,13 +19,12 @@ Extension Point:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TypeAlias
 
 from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-MiddlewareData: TypeAlias = dict[str, object]
+type MiddlewareData = dict[str, object]
 
 
 class DbSessionMiddleware(BaseMiddleware):
