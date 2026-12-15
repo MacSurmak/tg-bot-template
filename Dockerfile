@@ -8,9 +8,13 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy
 
 COPY pyproject.toml ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv venv /app/.venv && \
+    uv pip install --python /app/.venv/bin/python -r pyproject.toml
+
 COPY src ./src
-RUN uv venv /app/.venv && \
-    uv pip install --python /app/.venv/bin/python --no-cache .
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python /app/.venv/bin/python --no-deps --no-build-isolation .
 
 FROM python:3.14-slim AS runtime
 WORKDIR /app
