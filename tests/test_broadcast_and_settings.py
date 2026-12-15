@@ -1,0 +1,153 @@
+"""Adversarial tests for BroadcastService resilience and Settings fail-fast validation.
+
+Responsibility:
+    Verifies:
+    1. `BroadcastService` handles mixed delivery outcomes in a single run:
+       clean delivery, `TelegramRetryAfter` backoff retry, `TelegramForbiddenError`
+       marking `user.is_active = False` in PostgreSQL, and `TelegramAPIError`
+       counted as failed without aborting remaining recipients.
+    2. `load_settings` fails fast with `StartupValidationError` on missing secrets,
+       invalid `local_api_url`, or invalid `app.timezone`, and accepts optional
+       `ENCRYPTION_KEY`.
+
+Invariants:
+    - Zero real network calls; uses in-memory SQLite and mocked Bot.
+
+Dependencies:
+    pathlib, unittest.mock, cryptography.fernet, pytest, aiogram, bot_core.*.
+
+Extension Point:
+    Add tests for new config sections whenever `Settings` is extended.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiogram import Bot
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramForbiddenError,
+    TelegramRetryAfter,
+)
+from aiogram.methods import SendMessage
+from cryptography.fernet import Fernet
+
+from bot_core.application.broadcast import BroadcastService
+from bot_core.config.settings import load_settings
+from bot_core.domain.enums import UserRole
+from bot_core.domain.exceptions import StartupValidationError
+from bot_core.infrastructure.db.engine import DatabaseManager
+from bot_core.infrastructure.db.repos.user_repo import UserRepository
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.mark.asyncio
+async def test_broadcast_service_handles_mixed_outcomes(
+    db_manager: DatabaseManager,
+) -> None:
+    """Handles ok, RetryAfter retry, Forbidden deactivation, and API errors in one run."""
+    async with db_manager.session() as session:
+        repo = UserRepository(session)
+        for uid in (11, 12, 13, 14):
+            await repo.create(
+                telegram_id=uid,
+                username=f"u{uid}",
+                full_name=f"User {uid}",
+                role=UserRole.USER,
+                lang="ru",
+                is_authorized=True,
+            )
+        await session.commit()
+
+    retried_once = False
+
+    async def fake_send(*, chat_id: int, text: str) -> object:
+        nonlocal retried_once
+        _ = text
+        if chat_id == 11:
+            return object()
+        if chat_id == 12:
+            if not retried_once:
+                retried_once = True
+                raise TelegramRetryAfter(
+                    method=SendMessage(chat_id=12, text="msg"),
+                    message="Too Many Requests",
+                    retry_after=0,
+                )
+            return object()
+        if chat_id == 13:
+            raise TelegramForbiddenError(
+                method=SendMessage(chat_id=13, text="msg"),
+                message="Forbidden: bot was blocked by the user",
+            )
+        raise TelegramAPIError(
+            method=SendMessage(chat_id=14, text="msg"),
+            message="Internal Server Error",
+        )
+
+    mock_bot = MagicMock(spec=Bot)
+    mock_bot.send_message = AsyncMock(side_effect=fake_send)
+
+    service = BroadcastService(
+        bot=mock_bot,
+        session_factory=db_manager.session_factory,
+    )
+    report = await service.run("Announcement!")
+
+    assert report.sent == 2  # uid 11 + uid 12 after retry
+    assert report.blocked == 1  # uid 13
+    assert report.failed == 1  # uid 14
+
+    async with db_manager.session() as session:
+        blocked_user = await UserRepository(session).get_by_telegram_id(13)
+        ok_user = await UserRepository(session).get_by_telegram_id(11)
+        assert blocked_user is not None
+        assert blocked_user.is_active is False
+        assert ok_user is not None
+        assert ok_user.is_active is True
+
+
+def test_load_settings_fails_fast_on_missing_token_and_bad_urls(tmp_path: Path) -> None:
+    """Missing BOT_TOKEN or non-HTTP local_api_url raises StartupValidationError."""
+    base_env = {
+        "DB_DSN": "sqlite+aiosqlite:///:memory:",
+        "REDIS_URL": "redis://localhost:6379/0",
+    }
+    with pytest.raises(StartupValidationError):
+        load_settings(config_path=PROJECT_ROOT / "config.example.yaml", env=base_env)
+
+    bad_cfg = tmp_path / "bad_config.yaml"
+    bad_cfg.write_text(
+        (PROJECT_ROOT / "config.example.yaml")
+        .read_text(encoding="utf-8")
+        .replace('local_api_url: ""', 'local_api_url: "ftp://invalid.host"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(StartupValidationError):
+        load_settings(
+            config_path=bad_cfg,
+            env={**base_env, "BOT_TOKEN": "123:ABC"},
+        )
+
+
+def test_load_settings_accepts_optional_encryption_key() -> None:
+    """ENCRYPTION_KEY is None when omitted and SecretStr when provided."""
+    base_env = {
+        "BOT_TOKEN": "123:ABC",
+        "DB_DSN": "sqlite+aiosqlite:///:memory:",
+        "REDIS_URL": "redis://localhost:6379/0",
+    }
+    without_key = load_settings(config_path=PROJECT_ROOT / "config.example.yaml", env=base_env)
+    assert without_key.secrets.encryption_key is None
+
+    valid_key = Fernet.generate_key().decode("ascii")
+    with_key = load_settings(
+        config_path=PROJECT_ROOT / "config.example.yaml",
+        env={**base_env, "ENCRYPTION_KEY": valid_key},
+    )
+    assert with_key.secrets.encryption_key is not None
+    assert with_key.secrets.encryption_key.get_secret_value() == valid_key

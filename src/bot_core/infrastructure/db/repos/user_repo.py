@@ -1,13 +1,14 @@
-"""Transactional repository for core User records and UI screen persistence.
+"""Transactional repository for core User records.
 
 Responsibility:
     Encapsulates all queries and mutations on the `users` table: lookup, creation,
-    language updates, active/authorized toggles, `active_screen_msg_id` persistence,
-    debounced `last_seen_at` updates, and paginated listing for the admin panel.
+    language/timezone updates, active/authorized toggles, debounced `last_seen_at`
+    updates, and paginated listing for the admin panel.
 
 Invariants:
     - Operates strictly on the injected `AsyncSession`.
     - Zero raw SQL string interpolation; 100% SQLAlchemy ORM expressions.
+    - Ephemeral UI screen IDs are NOT stored here (they live in internal Redis).
 
 Dependencies:
     sqlalchemy, dataclasses, datetime, bot_core.domain.enums, bot_core.domain.models.
@@ -57,14 +58,16 @@ class UserRepository:
         role: UserRole,
         lang: str,
         is_authorized: bool,
+        timezone: str = "UTC",
     ) -> User:
-        """Creates and flushes a new User record."""
+        """Creates and flushes a new User record with UTC timestamps."""
         user = User(
             telegram_id=telegram_id,
             username=username,
             full_name=full_name,
             role=role.value,
             lang=lang,
+            timezone=timezone,
             is_active=True,
             is_authorized=is_authorized,
             last_seen_at=datetime.now(tz=UTC),
@@ -76,6 +79,15 @@ class UserRepository:
     async def set_language(self, telegram_id: int, lang: str) -> None:
         """Updates the user's preferred interface language."""
         stmt = update(User).where(User.telegram_id == telegram_id).values(lang=lang)
+        await self._session.execute(stmt)
+
+    async def set_timezone(self, telegram_id: int, timezone: str) -> None:
+        """Updates the user's IANA timezone identifier (e.g. 'Europe/Moscow')."""
+        stmt = (
+            update(User)
+            .where(User.telegram_id == telegram_id)
+            .values(timezone=timezone)
+        )
         await self._session.execute(stmt)
 
     async def set_active(self, telegram_id: int, *, is_active: bool) -> None:
@@ -93,19 +105,6 @@ class UserRepository:
             update(User)
             .where(User.telegram_id == telegram_id)
             .values(is_authorized=is_authorized)
-        )
-        await self._session.execute(stmt)
-
-    async def set_active_screen_msg_id(
-        self,
-        telegram_id: int,
-        msg_id: int | None,
-    ) -> None:
-        """Persists the single active interactive screen message ID for restart safety."""
-        stmt = (
-            update(User)
-            .where(User.telegram_id == telegram_id)
-            .values(active_screen_msg_id=msg_id)
         )
         await self._session.execute(stmt)
 

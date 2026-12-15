@@ -12,3 +12,9 @@ logs/
 dist/
 build/
 *.egg-info/
+
+# Test coverage
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/

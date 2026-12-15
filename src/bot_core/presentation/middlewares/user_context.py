@@ -3,8 +3,9 @@
 Responsibility:
     Eliminates duplicate `SELECT User` queries across middlewares/filters/handlers by
     loading the `User` once using `data["session"]`, auto-provisioning admins and
-    open-mode users, updating `last_seen_at` with Redis debouncing, and injecting
-    `data["user"]`, `data["lang"]`, and `data["responder"]`.
+    open-mode users (with default IANA timezone from config), updating `last_seen_at`
+    with Redis debouncing, and injecting `data["user"]`, `data["lang"]`, and
+    `data["responder"]`.
 
 Invariants:
     - Must run strictly AFTER `DbSessionMiddleware` and BEFORE `AuthMiddleware`.
@@ -152,6 +153,7 @@ class UserContextMiddleware(BaseMiddleware):
                 role=UserRole.ADMIN if is_config_admin else UserRole.USER,
                 lang=initial_lang,
                 is_authorized=is_config_admin or is_open,
+                timezone=self._settings.app.timezone,
             )
             await raw_session.commit()
         else:
@@ -167,7 +169,6 @@ class UserContextMiddleware(BaseMiddleware):
             screen_manager=self._screen_manager,
             chat_id=resolved_chat_id,
             lang=resolved_lang,
-            known_screen_msg_id=db_user.active_screen_msg_id,
             source_callback=callback,
         )
 

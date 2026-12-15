@@ -2,12 +2,13 @@
 
 Responsibility:
     Defines the minimal universal tables required by any Telegram bot:
-    - `User`: identity, role, language, activity status, and `active_screen_msg_id`
-      for the restart-safe single-active-screen invariant.
+    - `User`: identity, role, language, IANA timezone, and activity/auth status.
+      (Ephemeral UI state like active screen message IDs lives in internal Redis.)
     - `Invite`: single-use invitation tokens for `invite_only` authorization mode.
 
 Invariants:
     - Strictly uses SQLAlchemy 2.x `Mapped[...]` / `mapped_column(...)`.
+    - All timestamps are stored as timezone-aware UTC (`DateTime(timezone=True)`).
     - Zero project-specific columns belong in this core module.
 
 Dependencies:
@@ -30,7 +31,7 @@ from bot_core.domain.enums import UserRole
 
 
 class User(TimestampMixin, Base):
-    """Persistent Telegram user record with UI screen tracking."""
+    """Persistent Telegram user record with localization and IANA timezone."""
 
     __tablename__ = "users"
 
@@ -40,9 +41,9 @@ class User(TimestampMixin, Base):
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(32), default=UserRole.USER.value, nullable=False)
     lang: Mapped[str] = mapped_column(String(10), default="ru", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     is_authorized: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    active_screen_msg_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     @property

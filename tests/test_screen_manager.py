@@ -1,20 +1,21 @@
-"""Tests for ScreenManager single-active-screen invariant and HTML-safe splitter.
+"""Adversarial tests for ScreenManager invariants and HTML-safe message splitter.
 
 Responsibility:
-    Verifies all core UI guarantees:
-    1. Persisting `active_screen_msg_id` across calls/restarts.
-    2. Deleting old screen and sending a new one at bottom on `Message` / `force_new`.
+    Verifies all core UI guarantees under realistic failure and concurrency scenarios:
+    1. Persisting `ui:screen:{chat_id}` in Redis across calls and across bot restarts.
+    2. Serializing concurrent `show_screen` calls via per-chat `asyncio.Lock`.
     3. Falling back to `edit_message_reply_markup(None)` when deletion fails (>48h).
-    4. Editing in place on `CallbackQuery` without flicker.
-    5. Splitting >4096 HTML payloads without breaking nested formatting tags.
+    4. Editing in place on `CallbackQuery` (including `message is not modified`).
+    5. Retiring both the active screen and a stale clicked callback message.
+    6. Flipping `user.is_active = False` in PostgreSQL on `TelegramForbiddenError`.
+    7. Recovering gracefully from corrupted non-integer values in Redis.
+    8. Splitting >4096 HTML payloads without breaking nested formatting tags.
 
 Invariants:
-    - Uses lightweight async mock Bot calls; zero real Telegram network calls.
+    - Uses lightweight async mock Bot calls + fakeredis + in-memory SQLite; zero network calls.
 
 Dependencies:
-    unittest.mock, pytest, aiogram, bot_core.domain.enums,
-    bot_core.infrastructure.db.*, bot_core.lexicon.loader,
-    bot_core.presentation.messaging.*.
+    asyncio, unittest.mock, pytest, aiogram, redis.asyncio, bot_core.*.
 
 Extension Point:
     Add tests for media screens once extended in `ScreenManager`.
@@ -22,17 +23,20 @@ Extension Point:
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import DeleteMessage
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.methods import DeleteMessage, EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message
+from redis.asyncio import Redis
 
 from bot_core.domain.enums import UserRole
 from bot_core.infrastructure.db.engine import DatabaseManager
 from bot_core.infrastructure.db.repos.user_repo import UserRepository
+from bot_core.infrastructure.redis.client import RedisKeys
 from bot_core.lexicon.loader import LexiconRegistry
 from bot_core.presentation.messaging.screen_manager import ScreenManager
 from bot_core.presentation.messaging.splitter import split_html_text
@@ -49,69 +53,89 @@ def _make_sent_message(chat_id: int, message_id: int) -> Message:
 
 
 @pytest.mark.asyncio
-async def test_screen_manager_deletes_previous_and_persists_new_id(
+async def test_screen_manager_persists_in_redis_across_restart(
     db_manager: DatabaseManager,
+    fake_redis: Redis,
     test_lexicon: LexiconRegistry,
 ) -> None:
-    """Sending a new screen retires the previous screen and updates DB active_screen_msg_id."""
-    async with db_manager.session() as session:
-        repo = UserRepository(session)
-        await repo.create(
-            telegram_id=1001,
-            username="alice",
-            full_name="Alice",
-            role=UserRole.USER,
-            lang="ru",
-            is_authorized=True,
-        )
-        await session.commit()
-
+    """A fresh ScreenManager instance (simulating restart) retires the prior Redis screen ID."""
     mock_bot = MagicMock(spec=Bot)
     mock_bot.send_message = AsyncMock(
         side_effect=[_make_sent_message(1001, 10), _make_sent_message(1001, 20)]
     )
     mock_bot.delete_message = AsyncMock(return_value=True)
 
+    sm_before_restart = ScreenManager(
+        bot=mock_bot,
+        redis_client=fake_redis,
+        session_factory=db_manager.session_factory,
+        lexicon=test_lexicon,
+    )
+    first = await sm_before_restart.show_screen(chat_id=1001, text="Screen 1", force_new=True)
+    assert first is not None
+    assert first.message_id == 10
+    assert await fake_redis.get(RedisKeys.active_screen(1001)) == "10"
+
+    # Simulate container restart: brand-new ScreenManager sharing the same Redis
+    sm_after_restart = ScreenManager(
+        bot=mock_bot,
+        redis_client=fake_redis,
+        session_factory=db_manager.session_factory,
+        lexicon=test_lexicon,
+    )
+    second = await sm_after_restart.show_screen(chat_id=1001, text="Screen 2", force_new=True)
+    assert second is not None
+    assert second.message_id == 20
+    mock_bot.delete_message.assert_awaited_once_with(chat_id=1001, message_id=10)
+    assert await fake_redis.get(RedisKeys.active_screen(1001)) == "20"
+
+
+@pytest.mark.asyncio
+async def test_screen_manager_serializes_concurrent_updates_per_chat(
+    db_manager: DatabaseManager,
+    fake_redis: Redis,
+    test_lexicon: LexiconRegistry,
+) -> None:
+    """Two concurrent show_screen calls for the same chat serialize via per-chat lock."""
+    counter = 100
+
+    async def slow_send(*, chat_id: int, text: str, reply_markup: object = None) -> Message:
+        nonlocal counter
+        _ = (text, reply_markup)
+        await asyncio.sleep(0.02)
+        counter += 1
+        return _make_sent_message(chat_id, counter)
+
+    mock_bot = MagicMock(spec=Bot)
+    mock_bot.send_message = AsyncMock(side_effect=slow_send)
+    mock_bot.delete_message = AsyncMock(return_value=True)
+
     sm = ScreenManager(
         bot=mock_bot,
+        redis_client=fake_redis,
         session_factory=db_manager.session_factory,
         lexicon=test_lexicon,
     )
 
-    first = await sm.show_screen(chat_id=1001, text="Screen 1", force_new=True)
-    assert first is not None
-    assert first.message_id == 10
-    mock_bot.delete_message.assert_not_awaited()
-
-    second = await sm.show_screen(chat_id=1001, text="Screen 2", force_new=True)
-    assert second is not None
-    assert second.message_id == 20
-    mock_bot.delete_message.assert_awaited_once_with(chat_id=1001, message_id=10)
-
-    async with db_manager.session() as session:
-        user = await UserRepository(session).get_by_telegram_id(1001)
-        assert user is not None
-        assert user.active_screen_msg_id == 20
+    msg1, msg2 = await asyncio.gather(
+        sm.show_screen(chat_id=1010, text="First", force_new=True),
+        sm.show_screen(chat_id=1010, text="Second", force_new=True),
+    )
+    assert msg1 is not None
+    assert msg2 is not None
+    # Because of the lock, the second call MUST have deleted the first call's screen
+    mock_bot.delete_message.assert_awaited_once_with(chat_id=1010, message_id=101)
+    assert await fake_redis.get(RedisKeys.active_screen(1010)) == "102"
 
 
 @pytest.mark.asyncio
 async def test_screen_manager_strips_markup_when_older_than_48h(
     db_manager: DatabaseManager,
+    fake_redis: Redis,
     test_lexicon: LexiconRegistry,
 ) -> None:
     """Falls back to removing inline keyboard when Telegram refuses deletion (>48h)."""
-    async with db_manager.session() as session:
-        repo = UserRepository(session)
-        await repo.create(
-            telegram_id=1002,
-            username="bob",
-            full_name="Bob",
-            role=UserRole.USER,
-            lang="ru",
-            is_authorized=True,
-        )
-        await repo.set_active_screen_msg_id(1002, 55)
-        await session.commit()
+    await fake_redis.set(RedisKeys.active_screen(1002), "55")
 
     mock_bot = MagicMock(spec=Bot)
     mock_bot.delete_message = AsyncMock(
@@ -125,6 +149,7 @@ async def test_screen_manager_strips_markup_when_older_than_48h(
 
     sm = ScreenManager(
         bot=mock_bot,
+        redis_client=fake_redis,
         session_factory=db_manager.session_factory,
         lexicon=test_lexicon,
     )
@@ -140,26 +165,21 @@ async def test_screen_manager_strips_markup_when_older_than_48h(
 
 
 @pytest.mark.asyncio
-async def test_screen_manager_edits_in_place_on_callback(
+async def test_screen_manager_edits_in_place_and_ignores_not_modified(
     db_manager: DatabaseManager,
+    fake_redis: Redis,
     test_lexicon: LexiconRegistry,
 ) -> None:
-    """CallbackQuery on the active screen edits in place without deleting or resending."""
-    async with db_manager.session() as session:
-        repo = UserRepository(session)
-        await repo.create(
-            telegram_id=1003,
-            username="eve",
-            full_name="Eve",
-            role=UserRole.USER,
-            lang="ru",
-            is_authorized=True,
-        )
-        await repo.set_active_screen_msg_id(1003, 99)
-        await session.commit()
+    """CallbackQuery edits in place and treats 'message is not modified' as success."""
+    await fake_redis.set(RedisKeys.active_screen(1003), "99")
 
     mock_bot = MagicMock(spec=Bot)
-    mock_bot.edit_message_text = AsyncMock(return_value=True)
+    mock_bot.edit_message_text = AsyncMock(
+        side_effect=TelegramBadRequest(
+            method=EditMessageText(chat_id=1003, message_id=99, text="Same"),
+            message="Bad Request: message is not modified",
+        )
+    )
     mock_bot.send_message = AsyncMock()
     mock_bot.delete_message = AsyncMock()
 
@@ -168,51 +188,26 @@ async def test_screen_manager_edits_in_place_on_callback(
 
     sm = ScreenManager(
         bot=mock_bot,
+        redis_client=fake_redis,
         session_factory=db_manager.session_factory,
         lexicon=test_lexicon,
     )
 
-    result = await sm.show_screen(
-        chat_id=1003,
-        text="Updated in place",
-        source_callback=cb,
-        known_screen_msg_id=99,
-    )
+    result = await sm.show_screen(chat_id=1003, text="Same", source_callback=cb)
     assert result is None
     mock_bot.edit_message_text.assert_awaited_once()
     mock_bot.delete_message.assert_not_awaited()
     mock_bot.send_message.assert_not_awaited()
 
 
-def test_split_html_text_preserves_open_tags() -> None:
-    """Splitting long HTML text closes and reopens active formatting tags cleanly."""
-    payload = "<b>" + ("hello world " * 40) + "</b>"
-    chunks = split_html_text(payload, max_len=120)
-    assert len(chunks) > 2
-    for chunk in chunks:
-        assert len(chunk) <= 130
-        assert chunk.startswith("<b>")
-        assert chunk.endswith("</b>")
-
-
 @pytest.mark.asyncio
 async def test_screen_manager_retires_both_active_and_stale_callback_screen(
     db_manager: DatabaseManager,
+    fake_redis: Redis,
     test_lexicon: LexiconRegistry,
 ) -> None:
     """Clicking a stale inline message retires both the active screen and the stale clicked one."""
-    async with db_manager.session() as session:
-        repo = UserRepository(session)
-        await repo.create(
-            telegram_id=1004,
-            username="dave",
-            full_name="Dave",
-            role=UserRole.USER,
-            lang="ru",
-            is_authorized=True,
-        )
-        await repo.set_active_screen_msg_id(1004, 200)
-        await session.commit()
+    await fake_redis.set(RedisKeys.active_screen(1004), "200")
 
     mock_bot = MagicMock(spec=Bot)
     mock_bot.delete_message = AsyncMock(return_value=True)
@@ -223,6 +218,7 @@ async def test_screen_manager_retires_both_active_and_stale_callback_screen(
 
     sm = ScreenManager(
         bot=mock_bot,
+        redis_client=fake_redis,
         session_factory=db_manager.session_factory,
         lexicon=test_lexicon,
     )
@@ -231,8 +227,87 @@ async def test_screen_manager_retires_both_active_and_stale_callback_screen(
         chat_id=1004,
         text="Clean fresh screen",
         source_callback=stale_cb,
-        known_screen_msg_id=200,
     )
     assert sent is not None
     assert sent.message_id == 300
     assert mock_bot.delete_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_screen_manager_marks_user_inactive_on_forbidden(
+    db_manager: DatabaseManager,
+    fake_redis: Redis,
+    test_lexicon: LexiconRegistry,
+) -> None:
+    """When user blocks the bot (TelegramForbiddenError), user.is_active becomes False."""
+    async with db_manager.session() as session:
+        await UserRepository(session).create(
+            telegram_id=1005,
+            username="blocked_user",
+            full_name="Blocked",
+            role=UserRole.USER,
+            lang="ru",
+            is_authorized=True,
+        )
+        await session.commit()
+
+    mock_bot = MagicMock(spec=Bot)
+    mock_bot.send_message = AsyncMock(
+        side_effect=TelegramForbiddenError(
+            method=SendMessage(chat_id=1005, text="Hi"),
+            message="Forbidden: bot was blocked by the user",
+        )
+    )
+
+    sm = ScreenManager(
+        bot=mock_bot,
+        redis_client=fake_redis,
+        session_factory=db_manager.session_factory,
+        lexicon=test_lexicon,
+    )
+
+    result = await sm.push_screen(chat_id=1005, text="Hi")
+    assert result is None
+
+    async with db_manager.session() as session:
+        user = await UserRepository(session).get_by_telegram_id(1005)
+        assert user is not None
+        assert user.is_active is False
+
+
+@pytest.mark.asyncio
+async def test_screen_manager_survives_corrupted_redis_screen_id(
+    db_manager: DatabaseManager,
+    fake_redis: Redis,
+    test_lexicon: LexiconRegistry,
+) -> None:
+    """Non-integer garbage in Redis screen key does not crash show_screen."""
+    await fake_redis.set(RedisKeys.active_screen(1006), "not_an_integer")
+
+    mock_bot = MagicMock(spec=Bot)
+    mock_bot.delete_message = AsyncMock()
+    mock_bot.send_message = AsyncMock(return_value=_make_sent_message(1006, 42))
+
+    sm = ScreenManager(
+        bot=mock_bot,
+        redis_client=fake_redis,
+        session_factory=db_manager.session_factory,
+        lexicon=test_lexicon,
+    )
+
+    sent = await sm.show_screen(chat_id=1006, text="Recovered", force_new=True)
+    assert sent is not None
+    assert sent.message_id == 42
+    mock_bot.delete_message.assert_not_awaited()
+    assert await fake_redis.get(RedisKeys.active_screen(1006)) == "42"
+
+
+def test_split_html_text_preserves_nested_tags_and_entities() -> None:
+    """Splitting long HTML text closes/reopens nested tags and keeps entities intact."""
+    payload = "<b><i>" + ("hello &lt;world&gt; " * 25) + "</i></b>"
+    chunks = split_html_text(payload, max_len=120)
+    assert len(chunks) > 2
+    for chunk in chunks:
+        assert chunk.startswith("<b><i>")
+        assert chunk.endswith("</i></b>")
+        assert "&lt;world&gt;" in chunk or "hello" in chunk

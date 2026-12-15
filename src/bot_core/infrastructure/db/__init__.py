@@ -1,13 +1,14 @@
 """Database infrastructure exports.
 
 Responsibility:
-    Exposes DeclarativeBase, AwareDateTime, DatabaseManager, and core repositories.
+    Exposes DeclarativeBase, TimestampMixin, and DatabaseManager.
 
 Invariants:
     - All database access is strictly asynchronous via SQLAlchemy 2.x AsyncSession.
+    - All database timestamps are stored in UTC (`DateTime(timezone=True)`).
 
 Dependencies:
-    sqlalchemy, bot_core.infrastructure.db.*.
+    sqlalchemy, bot_core.infrastructure.db.*, bot_core.domain.base.
 
 Extension Point:
     Export new repository classes here as domain tables grow.
@@ -15,6 +16,5 @@ Extension Point:
 
 from bot_core.domain.base import Base, TimestampMixin
 from bot_core.infrastructure.db.engine import DatabaseManager
-from bot_core.infrastructure.db.types import AwareDateTime
 
-__all__ = ["AwareDateTime", "Base", "DatabaseManager", "TimestampMixin"]
+__all__ = ["Base", "DatabaseManager", "TimestampMixin"]

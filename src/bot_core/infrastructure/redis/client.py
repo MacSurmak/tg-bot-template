@@ -7,8 +7,9 @@ Responsibility:
 
 Invariants:
     - Never stores bare numeric user IDs as Redis keys; every key carries an
-      explicit namespace prefix (`fsm:`, `flood:`, `cb_lock:`, `ucache:`, etc.).
+      explicit namespace prefix (`fsm:`, `ui:screen:`, `flood:`, `cb_lock:`, etc.).
     - FSM keys always carry finite `state_ttl` and `data_ttl` to prevent unbounded growth.
+    - Active UI screen IDs (`ui:screen:{chat_id}`) survive restarts via Redis AOF.
 
 Dependencies:
     redis.asyncio, aiogram.fsm.storage.redis, bot_core.config.settings,
@@ -36,6 +37,11 @@ _FSM_PREFIX: Final[str] = "fsm"
 
 class RedisKeys:
     """Canonical prefixed key builders preventing namespace collisions in Redis."""
+
+    @staticmethod
+    def active_screen(chat_id: int) -> str:
+        """Returns the AOF-persisted key holding the active interactive screen message ID."""
+        return f"ui:screen:{chat_id}"
 
     @staticmethod
     def callback_lock(user_id: int) -> str:

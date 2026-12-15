@@ -28,9 +28,9 @@ def upgrade() -> None:
         sa.Column("full_name", sa.String(length=255), nullable=False),
         sa.Column("role", sa.String(length=32), nullable=False),
         sa.Column("lang", sa.String(length=10), nullable=False),
+        sa.Column("timezone", sa.String(length=64), server_default="UTC", nullable=False),
         sa.Column("is_active", sa.Boolean(), nullable=False),
         sa.Column("is_authorized", sa.Boolean(), nullable=False),
-        sa.Column("active_screen_msg_id", sa.BigInteger(), nullable=True),
         sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "created_at",

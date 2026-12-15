@@ -5,23 +5,25 @@ Responsibility:
     1. Load & validate Settings (`config.yaml` + `.env` secrets)
     2. Configure Loguru + stdlib interception
     3. Load & parity-check YAML locales
-    4. Initialize DatabaseManager (`SELECT 1`) and internal RedisManager (`PING`)
-    5. Assemble Bot, Dispatcher, outer middleware pipeline, ScreenManager, BroadcastService
+    4. Initialize DatabaseManager (`SELECT 1`), RedisManager (`PING`), optional
+       FernetVault, and managed `httpx.AsyncClient`
+    5. Assemble Bot (supporting optional Local Bot API server for 2 GB files),
+       Dispatcher, outer middleware pipeline, ScreenManager, BroadcastService
     6. Start optional HealthServer and embedded APScheduler
     7. Run either polling or aiohttp webhook server with clean SIGTERM graceful shutdown
 
 Invariants:
     - Never calls `bot.delete_webhook(drop_pending_updates=True)` during webhook shutdown
       so rolling deployments never drop incoming Telegram updates.
-    - All resources (scheduler, health server, webhook runner, bot session, Redis, DB)
-      are released deterministically in `finally`.
+    - All resources (scheduler, health server, webhook runner, HTTP client, bot session,
+      Redis, DB) are released deterministically in `finally`.
 
 Dependencies:
-    asyncio, pathlib, signal, sys, aiogram, aiohttp, loguru, bot_core.*.
+    asyncio, pathlib, signal, sys, aiogram, aiohttp, httpx, loguru, bot_core.*.
 
 Extension Point:
-    Pass feature routers to `build_root_router(extra_routers=...)` and register
-    feature cron jobs on `scheduler_manager` before starting.
+    Pass feature routers to `build_root_router(extra_routers=...)`, inject `http_client`
+    or `vault` in handlers via DI, and register feature cron jobs on `scheduler_manager`.
 """
 
 from __future__ import annotations
@@ -31,8 +33,11 @@ import signal
 import sys
 from pathlib import Path
 
+import httpx
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.utils.callback_answer import CallbackAnswerMiddleware
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
@@ -43,6 +48,7 @@ from bot_core import __version__
 from bot_core.application.broadcast import BroadcastService
 from bot_core.config.settings import Settings, load_settings
 from bot_core.domain.exceptions import StartupValidationError
+from bot_core.infrastructure.crypto.fernet import FernetVault
 from bot_core.infrastructure.db.engine import DatabaseManager
 from bot_core.infrastructure.health.server import HealthServer
 from bot_core.infrastructure.redis.client import RedisManager
@@ -68,6 +74,20 @@ def _install_signal_handlers(stop_event: asyncio.Event) -> None:
             loop.add_signal_handler(sig, stop_event.set)
         except NotImplementedError:
             logger.debug("Signal handler registration unsupported for {}", sig)
+
+
+def _build_bot(settings: Settings) -> Bot:
+    """Creates the aiogram Bot, routing via Local Bot API when configured."""
+    token = settings.secrets.bot_token.get_secret_value()
+    defaults = DefaultBotProperties(parse_mode=ParseMode.HTML)
+    local_url = settings.telegram.local_api_url
+    if local_url:
+        logger.info("Using Local Telegram Bot API server at {}", local_url)
+        session = AiohttpSession(
+            api=TelegramAPIServer.from_base(local_url, is_local=True),
+        )
+        return Bot(token=token, session=session, default=defaults)
+    return Bot(token=token, default=defaults)
 
 
 async def _run_webhook(
@@ -133,6 +153,11 @@ async def run_bot(settings: Settings) -> None:
         default_language=settings.telegram.default_language,
     )
 
+    vault: FernetVault | None = None
+    if settings.secrets.encryption_key is not None:
+        vault = FernetVault(settings.secrets.encryption_key.get_secret_value())
+        logger.info("FernetVault initialized (ENCRYPTION_KEY active)")
+
     db_manager = DatabaseManager(
         settings.secrets.db_dsn.get_secret_value(),
         settings.database,
@@ -141,16 +166,18 @@ async def run_bot(settings: Settings) -> None:
         settings.secrets.redis_url.get_secret_value(),
         settings.redis,
     )
+    http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(15.0, connect=5.0),
+        follow_redirects=True,
+    )
 
     await db_manager.verify_connectivity()
     await redis_manager.verify_connectivity()
 
-    bot = Bot(
-        token=settings.secrets.bot_token.get_secret_value(),
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
+    bot = _build_bot(settings)
     screen_manager = ScreenManager(
         bot=bot,
+        redis_client=redis_manager.client,
         session_factory=db_manager.session_factory,
         lexicon=lexicon,
     )
@@ -165,6 +192,8 @@ async def run_bot(settings: Settings) -> None:
     dp["lexicon"] = lexicon
     dp["screen_manager"] = screen_manager
     dp["broadcast_service"] = broadcast_service
+    dp["http_client"] = http_client
+    dp["vault"] = vault
 
     # Strict outer_middleware pipeline (executes before filters and handlers)
     dp.update.outer_middleware(DbSessionMiddleware(db_manager.session_factory))
@@ -218,6 +247,7 @@ async def run_bot(settings: Settings) -> None:
             scheduler_manager.shutdown()
         if health_server is not None:
             await health_server.stop()
+        await http_client.aclose()
         await bot.session.close()
         await redis_manager.close()
         await db_manager.dispose()

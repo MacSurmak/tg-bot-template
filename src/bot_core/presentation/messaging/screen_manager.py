@@ -7,18 +7,21 @@ Responsibility:
     - On `CallbackQuery`, edits the active screen in place (zero flicker).
     - On any user `Message` or background push screen, deletes the previous screen
       (falling back to `edit_reply_markup(None)` if older than Telegram's 48h delete
-      window) and sends the new screen below, persisting `active_screen_msg_id` in DB.
+      window) and sends the new screen below, persisting `ui:screen:{chat_id}` in
+      AOF-backed internal Redis (keeping PostgreSQL free of ephemeral UI writes).
 
 Invariants:
     - Per-chat `asyncio.Lock` serializes concurrent updates for the same chat so two
       screens are never emitted simultaneously.
     - Handles `TelegramRetryAfter` (single backoff retry), `TelegramBadRequest`
       ("message is not modified", >48h deletion), and `TelegramForbiddenError`
-      (automatically sets `user.is_active = False`).
+      (automatically sets `user.is_active = False` in PostgreSQL).
     - Supports explicit `lang` override when notifying another user or admin.
 
 Dependencies:
-    asyncio, aiogram, loguru, sqlalchemy, bot_core.infrastructure.db.repos.user_repo,
+    asyncio, aiogram, loguru, redis.asyncio, sqlalchemy,
+    bot_core.infrastructure.db.repos.user_repo,
+    bot_core.infrastructure.redis.client,
     bot_core.lexicon.loader, bot_core.presentation.messaging.splitter.
 
 Extension Point:
@@ -40,9 +43,11 @@ from aiogram.exceptions import (
 )
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from loguru import logger
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from bot_core.infrastructure.db.repos.user_repo import UserRepository
+from bot_core.infrastructure.redis.client import RedisKeys
 from bot_core.lexicon.loader import LexiconRegistry
 from bot_core.lexicon.schema import LexiconSchema
 from bot_core.presentation.messaging.splitter import split_html_text
@@ -61,11 +66,13 @@ class ScreenManager:
         self,
         *,
         bot: Bot,
+        redis_client: Redis,
         session_factory: async_sessionmaker[AsyncSession],
         lexicon: LexiconRegistry,
     ) -> None:
-        """Initializes ScreenManager with Bot, DB session factory, and LexiconRegistry."""
+        """Initializes ScreenManager with Bot, Redis client, DB session factory, and Lexicon."""
         self._bot = bot
+        self._redis = redis_client
         self._session_factory = session_factory
         self._lexicon = lexicon
         self._chat_locks: dict[int, asyncio.Lock] = {}
@@ -77,25 +84,30 @@ class ScreenManager:
         return self._chat_locks[chat_id]
 
     async def _mark_inactive(self, telegram_id: int) -> None:
-        """Marks a user inactive when Telegram returns Forbidden (bot blocked)."""
+        """Marks a user inactive in PostgreSQL when Telegram returns Forbidden."""
         async with self._session_factory() as session:
             repo = UserRepository(session)
             await repo.set_active(telegram_id, is_active=False)
             await session.commit()
 
-    async def _load_screen_msg_id(self, telegram_id: int) -> int | None:
-        """Reads the persisted `active_screen_msg_id` from DB."""
-        async with self._session_factory() as session:
-            repo = UserRepository(session)
-            user = await repo.get_by_telegram_id(telegram_id)
-            return None if user is None else user.active_screen_msg_id
+    async def _load_screen_msg_id(self, chat_id: int) -> int | None:
+        """Reads the active interactive screen message ID from internal Redis."""
+        raw: object = await self._redis.get(RedisKeys.active_screen(chat_id))
+        if raw is None:
+            return None
+        try:
+            return int(str(raw))
+        except ValueError:
+            logger.warning("Corrupted Redis screen ID for chat {}: {!r}", chat_id, raw)
+            return None
 
-    async def _save_screen_msg_id(self, telegram_id: int, msg_id: int | None) -> None:
-        """Persists `active_screen_msg_id` in DB so it survives restarts."""
-        async with self._session_factory() as session:
-            repo = UserRepository(session)
-            await repo.set_active_screen_msg_id(telegram_id, msg_id)
-            await session.commit()
+    async def _save_screen_msg_id(self, chat_id: int, msg_id: int | None) -> None:
+        """Persists the active screen message ID in AOF-backed Redis."""
+        key = RedisKeys.active_screen(chat_id)
+        if msg_id is None:
+            await self._redis.delete(key)
+            return
+        await self._redis.set(key, str(msg_id))
 
     async def _retire_previous(self, chat_id: int, previous_msg_id: int | None) -> None:
         """Deletes the previous screen message; strips buttons if older than 48h."""
@@ -222,7 +234,6 @@ class ScreenManager:
         reply_markup: InlineKeyboardMarkup | None = None,
         source_callback: CallbackQuery | None = None,
         force_new: bool = False,
-        known_screen_msg_id: int | None = None,
     ) -> Message | None:
         """Renders the single active interactive screen for `chat_id`.
 
@@ -233,17 +244,12 @@ class ScreenManager:
             source_callback: Present when triggered by an inline button press; enables
                 flicker-free in-place editing when the pressed message is the active screen.
             force_new: Forces deleting the previous screen and sending a fresh one at bottom.
-            known_screen_msg_id: Preloaded `user.active_screen_msg_id` to skip a DB read.
 
         Returns:
             The active Message if sent anew, or None if edited in place / blocked.
         """
         async with self._get_lock(chat_id):
-            prev_id = (
-                known_screen_msg_id
-                if known_screen_msg_id is not None
-                else await self._load_screen_msg_id(chat_id)
-            )
+            prev_id = await self._load_screen_msg_id(chat_id)
 
             can_edit = (
                 not force_new
@@ -319,14 +325,12 @@ class Responder:
         screen_manager: ScreenManager,
         chat_id: int,
         lang: str,
-        known_screen_msg_id: int | None = None,
         source_callback: CallbackQuery | None = None,
     ) -> None:
         """Creates a Responder scoped to a single incoming Telegram update."""
         self._screen_manager = screen_manager
         self._chat_id = chat_id
         self._lang = lang
-        self._known_screen_msg_id = known_screen_msg_id
         self._source_callback = source_callback
 
     @property
@@ -351,17 +355,13 @@ class Responder:
         force_new: bool = False,
     ) -> Message | None:
         """Renders the active bottom screen for the current chat."""
-        sent = await self._screen_manager.show_screen(
+        return await self._screen_manager.show_screen(
             chat_id=self._chat_id,
             text=text,
             reply_markup=reply_markup,
             source_callback=self._source_callback,
             force_new=force_new,
-            known_screen_msg_id=self._known_screen_msg_id,
         )
-        if sent is not None:
-            self._known_screen_msg_id = sent.message_id
-        return sent
 
     async def send_to(
         self,

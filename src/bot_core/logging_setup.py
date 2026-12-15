@@ -2,15 +2,15 @@
 
 Responsibility:
     Routes all standard library logging records (aiogram, sqlalchemy, aiohttp,
-    apscheduler) into Loguru with consistent formatting, optional rotating file
-    output, and suppression of noisy transport loggers.
+    apscheduler) into Loguru with accurate caller module/line resolution, optional
+    rotating file output, and suppression of noisy transport loggers.
 
 Invariants:
     - Must be called explicitly once from the application entrypoint (never on import).
     - Never swallows exceptions or drops tracebacks from intercepted stdlib records.
 
 Dependencies:
-    loguru, standard library logging/sys/pathlib.
+    loguru, standard library logging/sys/pathlib/types.
 
 Extension Point:
     Pass additional noisy third-party logger names via the `muted_loggers` parameter
@@ -31,6 +31,7 @@ _LOG_ROTATION_SIZE: Final[str] = "20 MB"
 _LOG_RETENTION_COUNT: Final[int] = 5
 _DEFAULT_MUTED_LOGGERS: Final[tuple[str, ...]] = (
     "aiogram.event",
+    "aiogram.utils.callback_answer",
     "aiohttp.access",
 )
 _STDLIB_LEVEL_NAMES: Final[tuple[tuple[int, str], ...]] = (
@@ -54,11 +55,16 @@ class InterceptHandler(logging.Handler):
     """Bridges standard library logging records into Loguru with accurate caller depth."""
 
     def emit(self, record: logging.LogRecord) -> None:
-        """Forwards a stdlib LogRecord to Loguru preserving stack depth and exc_info."""
+        """Forwards a stdlib LogRecord to Loguru skipping logging internals on the stack."""
         level: str | int = _resolve_level(record.levelno)
         frame: FrameType | None = logging.currentframe()
-        depth = 2
-        while frame is not None and frame.f_code.co_filename == logging.__file__:
+        depth = 0
+        while frame is not None:
+            filename = frame.f_code.co_filename
+            is_logging = filename == logging.__file__
+            is_frozen = "importlib" in filename and "_bootstrap" in filename
+            if depth > 0 and not (is_logging or is_frozen or filename == __file__):
+                break
             frame = frame.f_back
             depth += 1
 

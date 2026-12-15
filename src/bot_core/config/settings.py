@@ -6,8 +6,8 @@ Responsibility:
     fail-fast before any service starts.
 
 Invariants:
-    - Secrets (`BOT_TOKEN`, `DB_DSN`, `REDIS_URL`) MUST come exclusively from environment
-      variables; never stored in `config.yaml`.
+    - Secrets (`BOT_TOKEN`, `DB_DSN`, `REDIS_URL`, optional `ENCRYPTION_KEY`) MUST
+      come exclusively from environment variables; never stored in `config.yaml`.
     - Zero fallback defaults for required secrets (`NO-ENV-FALLBACK`).
     - Zero side effects on module import; `load_settings()` is invoked explicitly by main.
     - All settings models are frozen (`ConfigDict(frozen=True, extra="forbid")`).
@@ -55,7 +55,7 @@ class _StrictModel(BaseModel):
 
 
 class AppSettings(_StrictModel):
-    """Application identity, timezone, and logging configuration."""
+    """Application identity, default timezone, and logging configuration."""
 
     name: str = Field(min_length=1)
     timezone: str = Field(min_length=1)
@@ -83,12 +83,13 @@ class AppSettings(_StrictModel):
 
 
 class TelegramSettings(_StrictModel):
-    """Telegram access policy, admin list, and localization defaults."""
+    """Telegram access policy, admin list, localization, and optional Local Bot API URL."""
 
     admin_ids: tuple[int, ...] = Field(min_length=1)
     default_language: str = Field(min_length=2, max_length=10)
     supported_languages: tuple[str, ...] = Field(min_length=1)
     auth_mode: AuthMode
+    local_api_url: str
 
     @field_validator("admin_ids")
     @classmethod
@@ -98,6 +99,15 @@ class TelegramSettings(_StrictModel):
                 msg = f"Admin Telegram ID must be positive, got {admin_id}"
                 raise ValueError(msg)
         return value
+
+    @field_validator("local_api_url")
+    @classmethod
+    def _validate_local_api_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned and not cleaned.startswith(("http://", "https://")):
+            msg = "telegram.local_api_url must start with 'http://' or 'https://' when set"
+            raise ValueError(msg)
+        return cleaned
 
     @model_validator(mode="after")
     def _validate_default_in_supported(self) -> TelegramSettings:
@@ -177,6 +187,7 @@ class SecretsSettings(_StrictModel):
     bot_token: SecretStr
     db_dsn: SecretStr
     redis_url: SecretStr
+    encryption_key: SecretStr | None = None
 
 
 class _YamlRootSettings(_StrictModel):
@@ -207,7 +218,7 @@ class Settings(_StrictModel):
 
     @property
     def tz(self) -> ZoneInfo:
-        """Returns the validated ZoneInfo instance for the configured timezone."""
+        """Returns the validated ZoneInfo instance for the configured default timezone."""
         return ZoneInfo(self.app.timezone)
 
 
@@ -221,6 +232,14 @@ def _require_env(env: Mapping[str, str], key: str) -> str:
         msg = f"Environment variable '{key}' must not be empty"
         raise StartupValidationError(msg)
     return value
+
+
+def _optional_env(env: Mapping[str, str], key: str) -> SecretStr | None:
+    """Extracts an optional SecretStr environment variable (returns None if unset or blank)."""
+    if key not in env:
+        return None
+    value = env[key].strip()
+    return SecretStr(value) if value else None
 
 
 def load_settings(
@@ -264,6 +283,7 @@ def load_settings(
             bot_token=SecretStr(_require_env(source_env, "BOT_TOKEN")),
             db_dsn=SecretStr(_require_env(source_env, "DB_DSN")),
             redis_url=SecretStr(_require_env(source_env, "REDIS_URL")),
+            encryption_key=_optional_env(source_env, "ENCRYPTION_KEY"),
         )
     except ValidationError as exc:
         msg = f"Configuration validation failed: {exc}"
