@@ -1,0 +1,6 @@
+access_denied: "⛔ <b>Access denied.</b> This bot is invite-only."
+access_denied_alert: "⛔ Access denied."
+admin_only: "⛔ This action is restricted to administrators."
+throttling_warning: "⚠️ Please slow down and wait a few seconds."
+callback_locked: "⏳ Please wait a second..."
+unexpected_error: "⚠️ An internal error occurred. The administrator has been notified; please try again shortly."

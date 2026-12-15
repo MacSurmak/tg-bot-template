@@ -1,0 +1,52 @@
+# === Non-secret runtime configuration (validated via Pydantic at startup) ===
+
+app:
+  name: "tg-bot-template"
+  timezone: "Europe/Moscow"
+  log_level: "INFO"
+  log_file: ""  # Optional path for rotating log file; empty disables file sink
+
+telegram:
+  admin_ids:
+    - 123456789
+  default_language: "ru"
+  supported_languages:
+    - "ru"
+    - "en"
+  auth_mode: "open"  # Allowed: "open" | "whitelist" | "invite_only"
+
+throttling:
+  callback_lock_ms: 500
+  message_window_sec: 3
+  message_ban_sec: 10
+  message_warn_cooldown_sec: 10
+
+redis:
+  fsm_state_ttl_sec: 86400
+  fsm_data_ttl_sec: 86400
+  last_seen_debounce_sec: 300
+  error_alert_debounce_sec: 60
+
+database:
+  pool_size: 5
+  max_overflow: 10
+  pool_timeout_sec: 30
+  pool_recycle_sec: 300
+  echo_sql: false
+
+webhook:
+  enabled: false
+  base_url: ""
+  path: "/webhook/telegram"
+  host: "0.0.0.0"
+  port: 8080
+  secret_token_header: ""
+
+health:
+  enabled: true
+  host: "0.0.0.0"
+  port: 8081
+
+scheduler:
+  enabled: true
+  standalone_mode: false
