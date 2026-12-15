@@ -6,15 +6,19 @@ Responsibility:
     fail-fast before any service starts.
 
 Invariants:
-    - Secrets (`BOT_TOKEN`, `DB_DSN`, `REDIS_URL`, optional `ENCRYPTION_KEY` and
-      `WEBHOOK_SECRET`) MUST come exclusively from environment variables; never
-      stored in `config.yaml`.
+    - Secrets (`BOT_TOKEN`, `DB_DSN` / `POSTGRES_*`, `REDIS_URL`, optional
+      `ENCRYPTION_KEY` and `WEBHOOK_SECRET`) MUST come exclusively from environment
+      variables; never stored in `config.yaml`.
+    - Single Source of Truth for DB credentials: either set `DB_DSN` (external PG 18
+      or SQLite) OR set `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (local
+      compose Postgres) — never duplicate the password in two places.
     - Zero fallback defaults for required secrets (`NO-ENV-FALLBACK`).
     - Zero side effects on module import; `load_settings()` is invoked explicitly by main.
     - All settings models are frozen (`ConfigDict(frozen=True, extra="forbid")`).
 
 Dependencies:
-    pydantic, pyyaml, zoneinfo, bot_core.domain.enums, bot_core.domain.exceptions.
+    pydantic, pyyaml, urllib.parse, zoneinfo, bot_core.domain.enums,
+    bot_core.domain.exceptions.
 
 Extension Point:
     Add new nested frozen Pydantic models (e.g. `LlmSettings`, `WeatherSettings`)
@@ -27,6 +31,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
+from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -44,6 +49,8 @@ from bot_core.domain.enums import AuthMode
 from bot_core.domain.exceptions import StartupValidationError
 
 _DEFAULT_CONFIG_FILENAME: Final[str] = "config.yaml"
+_DEFAULT_POSTGRES_HOST: Final[str] = "postgres"
+_DEFAULT_POSTGRES_PORT: Final[str] = "5432"
 _VALID_LOG_LEVELS: Final[frozenset[str]] = frozenset(
     {"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"}
 )
@@ -243,6 +250,40 @@ def _optional_env(env: Mapping[str, str], key: str) -> SecretStr | None:
     return SecretStr(value) if value else None
 
 
+def resolve_db_dsn(env: Mapping[str, str]) -> str:
+    """Resolves the async database DSN from either `DB_DSN` or `POSTGRES_*` variables.
+
+    Priority:
+        1. Explicit `DB_DSN` (for external homelab PG 18 or SQLite).
+        2. Auto-assembled `postgresql+asyncpg://...` from `POSTGRES_USER`,
+           `POSTGRES_PASSWORD`, and `POSTGRES_DB` (single password source for
+           local Docker Compose Postgres).
+
+    Raises:
+        StartupValidationError: If neither `DB_DSN` nor complete `POSTGRES_*` vars are set.
+    """
+    explicit = env.get("DB_DSN", "").strip()
+    if explicit:
+        return explicit
+
+    pg_user = env.get("POSTGRES_USER", "").strip()
+    pg_password = env.get("POSTGRES_PASSWORD", "").strip()
+    pg_db = env.get("POSTGRES_DB", "").strip()
+    if pg_user and pg_password and pg_db:
+        pg_host = env.get("POSTGRES_HOST", "").strip() or _DEFAULT_POSTGRES_HOST
+        pg_port = env.get("POSTGRES_PORT", "").strip() or _DEFAULT_POSTGRES_PORT
+        return (
+            f"postgresql+asyncpg://{quote_plus(pg_user)}:{quote_plus(pg_password)}"
+            f"@{pg_host}:{pg_port}/{quote_plus(pg_db)}"
+        )
+
+    msg = (
+        "Missing database configuration: set either 'DB_DSN' (external DB / SQLite) "
+        "or 'POSTGRES_USER', 'POSTGRES_PASSWORD', and 'POSTGRES_DB' (local Postgres)"
+    )
+    raise StartupValidationError(msg)
+
+
 def load_settings(
     *,
     config_path: Path | None = None,
@@ -282,7 +323,7 @@ def load_settings(
         yaml_cfg = _YamlRootSettings.model_validate(raw_yaml)
         secrets = SecretsSettings(
             bot_token=SecretStr(_require_env(source_env, "BOT_TOKEN")),
-            db_dsn=SecretStr(_require_env(source_env, "DB_DSN")),
+            db_dsn=SecretStr(resolve_db_dsn(source_env)),
             redis_url=SecretStr(_require_env(source_env, "REDIS_URL")),
             encryption_key=_optional_env(source_env, "ENCRYPTION_KEY"),
             webhook_secret=_optional_env(source_env, "WEBHOOK_SECRET"),

@@ -9,6 +9,9 @@ Responsibility:
     2. `load_settings` fails fast with `StartupValidationError` on missing secrets,
        invalid `local_api_url`, or invalid `app.timezone`, and accepts optional
        `ENCRYPTION_KEY` and `WEBHOOK_SECRET` strictly from env.
+    3. `resolve_db_dsn` enforces single-source-of-truth DB credentials: builds a
+       URL-escaped asyncpg DSN from `POSTGRES_*` when `DB_DSN` is omitted, prefers
+       explicit `DB_DSN` when present, and fails fast if neither is configured.
 
 Invariants:
     - Zero real network calls; uses in-memory SQLite and mocked Bot.
@@ -36,7 +39,7 @@ from aiogram.methods import SendMessage
 from cryptography.fernet import Fernet
 
 from bot_core.application.broadcast import BroadcastService
-from bot_core.config.settings import load_settings
+from bot_core.config.settings import load_settings, resolve_db_dsn
 from bot_core.domain.enums import UserRole
 from bot_core.domain.exceptions import StartupValidationError
 from bot_core.infrastructure.db.engine import DatabaseManager
@@ -161,3 +164,28 @@ def test_load_settings_accepts_optional_encryption_key_and_webhook_secret() -> N
     assert with_optional.secrets.encryption_key.get_secret_value() == valid_key
     assert with_optional.secrets.webhook_secret is not None
     assert with_optional.secrets.webhook_secret.get_secret_value() == "super-secret-webhook-token"
+
+
+def test_resolve_db_dsn_single_source_of_truth() -> None:
+    """Auto-builds URL-escaped DSN from POSTGRES_*, prefers explicit DB_DSN, fails if empty."""
+    built = resolve_db_dsn(
+        {
+            "POSTGRES_USER": "bot_user",
+            "POSTGRES_PASSWORD": "p@ss:w/rd#1",
+            "POSTGRES_DB": "bot_db",
+        }
+    )
+    assert built == "postgresql+asyncpg://bot_user:p%40ss%3Aw%2Frd%231@postgres:5432/bot_db"
+
+    overridden = resolve_db_dsn(
+        {
+            "DB_DSN": "sqlite+aiosqlite:///data/bot.db",
+            "POSTGRES_USER": "ignored",
+            "POSTGRES_PASSWORD": "ignored",
+            "POSTGRES_DB": "ignored",
+        }
+    )
+    assert overridden == "sqlite+aiosqlite:///data/bot.db"
+
+    with pytest.raises(StartupValidationError):
+        resolve_db_dsn({})

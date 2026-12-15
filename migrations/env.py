@@ -2,14 +2,17 @@
 
 Responsibility:
     Runs schema migrations online (async SQLAlchemy engine) or offline using
-    `DB_DSN` from the environment and `Base.metadata` from `bot_core.domain.models`.
+    the canonical `resolve_db_dsn()` helper and `Base.metadata` from
+    `bot_core.domain.models`.
 
 Invariants:
     - Never uses `Base.metadata.create_all`; all schema evolution passes through Alembic.
-    - Reads `DB_DSN` strictly from environment (zero hardcoded fallback URLs).
+    - Shares the exact same `resolve_db_dsn()` SSOT logic as `bot_core.config.settings`
+      (either explicit `DB_DSN` or auto-assembled from `POSTGRES_*`).
 
 Dependencies:
-    alembic, sqlalchemy, asyncio, bot_core.domain.models, bot_core.domain.base.
+    alembic, sqlalchemy, asyncio, os, bot_core.config.settings,
+    bot_core.domain.models, bot_core.domain.base.
 
 Extension Point:
     Import any new domain model modules here so `alembic revision --autogenerate`
@@ -26,6 +29,7 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+from bot_core.config.settings import resolve_db_dsn
 from bot_core.domain import models as _core_models  # Registers core tables on Base.metadata
 from bot_core.domain.base import Base
 
@@ -35,11 +39,8 @@ target_metadata = Base.metadata
 
 
 def _get_dsn() -> str:
-    """Reads mandatory DB_DSN from environment."""
-    if "DB_DSN" not in os.environ or not os.environ["DB_DSN"].strip():
-        msg = "DB_DSN environment variable must be set to run Alembic migrations"
-        raise RuntimeError(msg)
-    return os.environ["DB_DSN"].strip()
+    """Resolves the database DSN via the shared bot_core SSOT resolver."""
+    return resolve_db_dsn(os.environ)
 
 
 def run_migrations_offline() -> None:
