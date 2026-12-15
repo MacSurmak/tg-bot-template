@@ -8,7 +8,7 @@ Responsibility:
        counted as failed without aborting remaining recipients.
     2. `load_settings` fails fast with `StartupValidationError` on missing secrets,
        invalid `local_api_url`, or invalid `app.timezone`, and accepts optional
-       `ENCRYPTION_KEY`.
+       `ENCRYPTION_KEY` and `WEBHOOK_SECRET` strictly from env.
 
 Invariants:
     - Zero real network calls; uses in-memory SQLite and mocked Bot.
@@ -134,20 +134,30 @@ def test_load_settings_fails_fast_on_missing_token_and_bad_urls(tmp_path: Path) 
         )
 
 
-def test_load_settings_accepts_optional_encryption_key() -> None:
-    """ENCRYPTION_KEY is None when omitted and SecretStr when provided."""
+def test_load_settings_accepts_optional_encryption_key_and_webhook_secret() -> None:
+    """ENCRYPTION_KEY and WEBHOOK_SECRET are None when omitted and SecretStr when set."""
     base_env = {
         "BOT_TOKEN": "123:ABC",
         "DB_DSN": "sqlite+aiosqlite:///:memory:",
         "REDIS_URL": "redis://localhost:6379/0",
     }
-    without_key = load_settings(config_path=PROJECT_ROOT / "config.example.yaml", env=base_env)
-    assert without_key.secrets.encryption_key is None
+    without_optional = load_settings(
+        config_path=PROJECT_ROOT / "config.example.yaml",
+        env=base_env,
+    )
+    assert without_optional.secrets.encryption_key is None
+    assert without_optional.secrets.webhook_secret is None
 
     valid_key = Fernet.generate_key().decode("ascii")
-    with_key = load_settings(
+    with_optional = load_settings(
         config_path=PROJECT_ROOT / "config.example.yaml",
-        env={**base_env, "ENCRYPTION_KEY": valid_key},
+        env={
+            **base_env,
+            "ENCRYPTION_KEY": valid_key,
+            "WEBHOOK_SECRET": "super-secret-webhook-token",
+        },
     )
-    assert with_key.secrets.encryption_key is not None
-    assert with_key.secrets.encryption_key.get_secret_value() == valid_key
+    assert with_optional.secrets.encryption_key is not None
+    assert with_optional.secrets.encryption_key.get_secret_value() == valid_key
+    assert with_optional.secrets.webhook_secret is not None
+    assert with_optional.secrets.webhook_secret.get_secret_value() == "super-secret-webhook-token"

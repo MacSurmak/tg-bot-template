@@ -6,8 +6,9 @@ Responsibility:
     fail-fast before any service starts.
 
 Invariants:
-    - Secrets (`BOT_TOKEN`, `DB_DSN`, `REDIS_URL`, optional `ENCRYPTION_KEY`) MUST
-      come exclusively from environment variables; never stored in `config.yaml`.
+    - Secrets (`BOT_TOKEN`, `DB_DSN`, `REDIS_URL`, optional `ENCRYPTION_KEY` and
+      `WEBHOOK_SECRET`) MUST come exclusively from environment variables; never
+      stored in `config.yaml`.
     - Zero fallback defaults for required secrets (`NO-ENV-FALLBACK`).
     - Zero side effects on module import; `load_settings()` is invoked explicitly by main.
     - All settings models are frozen (`ConfigDict(frozen=True, extra="forbid")`).
@@ -149,14 +150,13 @@ class DatabaseSettings(_StrictModel):
 
 
 class WebhookSettings(_StrictModel):
-    """Optional webhook HTTP server parameters."""
+    """Optional webhook HTTP server parameters (secret token lives in .env)."""
 
     enabled: bool
     base_url: str
     path: str
     host: str
     port: int = Field(ge=1, le=65535)
-    secret_token_header: str
 
     @model_validator(mode="after")
     def _validate_webhook_url(self) -> WebhookSettings:
@@ -188,6 +188,7 @@ class SecretsSettings(_StrictModel):
     db_dsn: SecretStr
     redis_url: SecretStr
     encryption_key: SecretStr | None = None
+    webhook_secret: SecretStr | None = None
 
 
 class _YamlRootSettings(_StrictModel):
@@ -284,6 +285,7 @@ def load_settings(
             db_dsn=SecretStr(_require_env(source_env, "DB_DSN")),
             redis_url=SecretStr(_require_env(source_env, "REDIS_URL")),
             encryption_key=_optional_env(source_env, "ENCRYPTION_KEY"),
+            webhook_secret=_optional_env(source_env, "WEBHOOK_SECRET"),
         )
     except ValidationError as exc:
         msg = f"Configuration validation failed: {exc}"

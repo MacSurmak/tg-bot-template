@@ -1,7 +1,8 @@
 # ==============================================================================
 # NON-SECRET RUNTIME CONFIGURATION (validated via Pydantic v2 at startup)
 # Copy this file to `config.yaml` and adjust values for your bot.
-# Secrets (BOT_TOKEN, DB_DSN, REDIS_URL, ENCRYPTION_KEY) belong strictly in .env.
+# Secrets (BOT_TOKEN, DB_DSN, REDIS_URL, ENCRYPTION_KEY, WEBHOOK_SECRET) belong
+# strictly in .env.
 # ==============================================================================
 
 app:
@@ -68,6 +69,7 @@ database:
 
 webhook:
   # false = long-polling (recommended for most bots); true = aiohttp webhook server
+  # Note: set WEBHOOK_SECRET in .env for the X-Telegram-Bot-Api-Secret-Token header.
   enabled: false
   # Public HTTPS base URL (required when enabled: true), e.g. "https://bot.example.com"
   base_url: ""
@@ -77,8 +79,6 @@ webhook:
   host: "0.0.0.0"
   # Internal bind port for incoming Telegram webhook POST requests
   port: 8080
-  # Optional X-Telegram-Bot-Api-Secret-Token header value (generate via `make gen-secrets`)
-  secret_token_header: ""
 
 health:
   # Exposes /health/live and /health/ready for Docker and Kubernetes probes

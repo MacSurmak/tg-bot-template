@@ -100,8 +100,8 @@ async def _run_webhook(
     """Starts the aiohttp webhook server and waits until `stop_event` is set."""
     webhook_url = f"{settings.webhook.base_url.rstrip('/')}{settings.webhook.path}"
     secret_token = (
-        settings.webhook.secret_token_header
-        if settings.webhook.secret_token_header
+        settings.secrets.webhook_secret.get_secret_value()
+        if settings.secrets.webhook_secret is not None
         else None
     )
     await bot.set_webhook(url=webhook_url, secret_token=secret_token)
