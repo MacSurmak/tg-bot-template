@@ -220,7 +220,7 @@ async def test_user_repo_search_ban_stats_and_timezone(
         assert alice is not None
         assert alice.timezone == "America/Los_Angeles"
         formatted = format_user_dt(datetime(2026, 12, 15, 20, 0, tzinfo=UTC), user_timezone=alice.timezone)
-        assert formatted == "15.12.2026 12:00"
+        assert formatted == "2026-12-15 12:00"
 
 
 @pytest.mark.asyncio

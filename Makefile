@@ -16,7 +16,7 @@ check: lint typecheck cov
 
 # Runs ruff + mypy + pytest with coverage inside a disposable read-only Docker container (zero host venv)
 test-docker:
-	docker run --rm -v "$$PWD:/src:ro" python:3.14-slim sh -c 'cp -r /src /tmp/work && cd /tmp/work && pip install -q --no-cache-dir ".[dev]" && ruff check src tests migrations && mypy src && pytest -v --cov=bot_core --cov-report=term-missing'
+	docker run --rm -v "$$PWD:/src:ro" python:3.14-slim sh -c 'cp -r /src /tmp/work && cd /tmp/work && pip install -q --no-cache-dir --root-user-action=ignore --disable-pip-version-check ".[dev]" && ruff check src tests migrations && mypy src && pytest -v --cov=bot_core --cov-report=term-missing'
 
 # Generates URL-safe DB password, webhook secret token, and valid Fernet key for .env
 gen-secrets:
