@@ -1,10 +1,10 @@
 """Multilingual Telegram BotCommand menu registration (global and per-chat).
 
 Responsibility:
-    Registers localized `/start`, `/help`, `/lang`, `/tz`, `/cancel` commands
-    globally for each supported language at startup, and synchronizes per-chat
-    command menus via `BotCommandScopeChat` whenever a user starts the bot or
-    switches language (also exposing `/admin` exclusively to administrators).
+    Registers localized `/start`, `/help`, `/lang`, `/cancel` commands globally
+    for each supported language at startup, and synchronizes per-chat command
+    menus via `BotCommandScopeChat` whenever a user starts the bot or switches
+    language (also exposing `/admin` exclusively to administrators).
 
 Invariants:
     - Command descriptions come strictly from `LexiconSchema.common`.
@@ -36,7 +36,6 @@ def _build_commands(
         BotCommand(command="start", description=l10n.cmd_start_desc),
         BotCommand(command="help", description=l10n.cmd_help_desc),
         BotCommand(command="lang", description=l10n.cmd_lang_desc),
-        BotCommand(command="tz", description=l10n.cmd_tz_desc),
         BotCommand(command="cancel", description=l10n.cmd_cancel_desc),
     ]
     if is_admin:

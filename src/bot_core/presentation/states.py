@@ -4,7 +4,6 @@ Responsibility:
     Defines strict `StatesGroup` definitions for multi-step core template flows:
     - `AdminBroadcastState`: media/text broadcast composition and confirmation.
     - `AdminUserSearchState`: searching users by Telegram ID, `@username`, or name.
-    - `UserTimezoneState`: custom IANA timezone manual input.
 
 Invariants:
     - Every FSM flow must be cleanly escapable via `/cancel` or the Cancel button.
@@ -32,9 +31,3 @@ class AdminUserSearchState(StatesGroup):
     """Single-step FSM for searching a user in the admin panel."""
 
     waiting_query = State()
-
-
-class UserTimezoneState(StatesGroup):
-    """Single-step FSM for entering a custom IANA timezone name."""
-
-    waiting_tz = State()

@@ -19,7 +19,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Creates the minimal core users and invites tables."""
+    """Creates the minimal core users and invites tables in their final template schema."""
     op.create_table(
         "users",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -31,6 +31,12 @@ def upgrade() -> None:
         sa.Column("timezone", sa.String(length=64), server_default="UTC", nullable=False),
         sa.Column("is_active", sa.Boolean(), nullable=False),
         sa.Column("is_authorized", sa.Boolean(), nullable=False),
+        sa.Column(
+            "is_banned",
+            sa.Boolean(),
+            server_default=sa.text("false"),
+            nullable=False,
+        ),
         sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "created_at",
@@ -49,6 +55,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_users_telegram_id", "users", ["telegram_id"], unique=True)
     op.create_index("ix_users_is_active", "users", ["is_active"], unique=False)
+    op.create_index("ix_users_is_banned", "users", ["is_banned"], unique=False)
 
     op.create_table(
         "invites",
@@ -88,6 +95,7 @@ def downgrade() -> None:
     op.drop_index("ix_invites_is_used", table_name="invites")
     op.drop_index("ix_invites_token", table_name="invites")
     op.drop_table("invites")
+    op.drop_index("ix_users_is_banned", table_name="users")
     op.drop_index("ix_users_is_active", table_name="users")
     op.drop_index("ix_users_telegram_id", table_name="users")
     op.drop_table("users")
