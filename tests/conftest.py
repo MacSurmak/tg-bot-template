@@ -9,7 +9,7 @@ Invariants:
     - Each test receives an isolated fresh in-memory database and Redis instance.
 
 Dependencies:
-    pathlib, pytest, pytest_asyncio, fakeredis, bot_core.*.
+    pathlib, typing, pytest, pytest_asyncio, fakeredis, bot_core.*.
 
 Extension Point:
     Add domain model fixtures here when extending the template with business features.
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Final
 
 import fakeredis.aioredis
 import pytest
@@ -26,13 +27,14 @@ import pytest_asyncio
 from redis.asyncio import Redis
 
 from bot_core.config.settings import Settings, load_settings
-from bot_core.domain import models as _core_models
 from bot_core.domain.base import Base
+from bot_core.domain.models import Invite, User
 from bot_core.infrastructure.db.engine import DatabaseManager
 from bot_core.lexicon.loader import LexiconRegistry, load_lexicon
 
-_ = _core_models
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+__all__: Final[tuple[str, ...]] = ("PROJECT_ROOT", "Invite", "User")
+
+PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -42,9 +44,9 @@ def test_settings() -> Settings:
         config_path=PROJECT_ROOT / "config.example.yaml",
         env={
             "BOT_TOKEN": "123456:TEST_TOKEN_VALUE",
-            "DB_DSN": "sqlite+aiosqlite:///:memory:",
             "REDIS_URL": "redis://localhost:6379/0",
         },
+        db_dsn_override="sqlite+aiosqlite:///:memory:",
     )
 
 

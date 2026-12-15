@@ -14,12 +14,12 @@ cov:
 
 check: lint typecheck cov
 
-# Generates URL-safe DB password, webhook secret token, and valid Fernet key
+# Generates URL-safe DB password, webhook secret token, and valid Fernet key for .env
 gen-secrets:
 	@python3 -c 'import secrets; from cryptography.fernet import Fernet; \
-	print("# Paste these into your .env (and config.yaml webhook.secret_token_header if using webhooks):"); \
-	print(f"POSTGRES_PASSWORD={secrets.token_urlsafe(24)}"); \
-	print(f"WEBHOOK_SECRET_TOKEN={secrets.token_urlsafe(32)}"); \
+	print("# Paste these into your .env:"); \
+	print(f"DB_PASSWORD={secrets.token_urlsafe(24)}"); \
+	print(f"WEBHOOK_SECRET={secrets.token_urlsafe(32)}"); \
 	print(f"ENCRYPTION_KEY={Fernet.generate_key().decode()}")'
 
 migrate:

@@ -40,7 +40,14 @@ from bot_core.domain.models import User
 from bot_core.infrastructure.db.repos.user_repo import UserRepository
 from bot_core.infrastructure.redis.client import RedisKeys
 from bot_core.presentation.messaging.screen_manager import Responder, ScreenManager
-from bot_core.presentation.middlewares.db import MiddlewareData
+from bot_core.presentation.middlewares.db import HandlerResult, MiddlewareData
+
+
+def _chat_id_from_callback(callback: CallbackQuery) -> int:
+    """Extracts the target chat_id from a CallbackQuery."""
+    if isinstance(callback.message, Message):
+        return callback.message.chat.id
+    return callback.from_user.id
 
 
 def _extract_event_context(
@@ -49,7 +56,7 @@ def _extract_event_context(
 ) -> tuple[TgUser | None, int | None, CallbackQuery | None]:
     """Extracts Telegram user, chat_id, and optional CallbackQuery from an Update."""
     raw_user = data.get("event_from_user")
-    tg_user = raw_user if isinstance(raw_user, TgUser) else None
+    tg_user: TgUser | None = raw_user if isinstance(raw_user, TgUser) else None
 
     callback: CallbackQuery | None = None
     chat_id: int | None = None
@@ -57,21 +64,14 @@ def _extract_event_context(
     if isinstance(event, Update):
         if isinstance(event.callback_query, CallbackQuery):
             callback = event.callback_query
-            if isinstance(callback.message, Message):
-                chat_id = callback.message.chat.id
-            elif callback.from_user is not None:
-                chat_id = callback.from_user.id
+            chat_id = _chat_id_from_callback(callback)
         elif isinstance(event.message, Message):
             chat_id = event.message.chat.id
         elif tg_user is not None:
             chat_id = tg_user.id
     elif isinstance(event, CallbackQuery):
         callback = event
-        chat_id = (
-            event.message.chat.id
-            if isinstance(event.message, Message)
-            else event.from_user.id
-        )
+        chat_id = _chat_id_from_callback(event)
     elif isinstance(event, Message):
         chat_id = event.chat.id
     elif tg_user is not None:
@@ -125,10 +125,10 @@ class UserContextMiddleware(BaseMiddleware):
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, MiddlewareData], Awaitable[object]],
+        handler: Callable[[TelegramObject, MiddlewareData], Awaitable[HandlerResult]],
         event: TelegramObject,
         data: MiddlewareData,
-    ) -> object:
+    ) -> HandlerResult:
         """Loads/provisions User, resolves language, builds Responder, and delegates."""
         raw_session = data.get("session")
         if not isinstance(raw_session, AsyncSession):

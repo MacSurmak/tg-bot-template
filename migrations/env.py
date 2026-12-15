@@ -7,15 +7,14 @@ Responsibility:
 
 Invariants:
     - Never uses `Base.metadata.create_all`; all schema evolution passes through Alembic.
-    - Shares the exact same `resolve_db_dsn()` SSOT logic as `bot_core.config.settings`
-      (either explicit `DB_DSN` or auto-assembled from `POSTGRES_*`).
+    - Shares the exact same `resolve_db_dsn()` SSOT logic as `bot_core.config.settings`.
 
 Dependencies:
-    alembic, sqlalchemy, asyncio, os, bot_core.config.settings,
+    alembic, sqlalchemy, asyncio, os, typing, bot_core.config.settings,
     bot_core.domain.models, bot_core.domain.base.
 
 Extension Point:
-    Import any new domain model modules here so `alembic revision --autogenerate`
+    Import any new domain model classes here so `alembic revision --autogenerate`
     discovers their tables automatically.
 """
 
@@ -23,19 +22,22 @@ from __future__ import annotations
 
 import asyncio
 import os
+from typing import Final
 
 from alembic import context
-from sqlalchemy import pool
+from alembic.config import Config
+from sqlalchemy import MetaData, pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from bot_core.config.settings import resolve_db_dsn
-from bot_core.domain import models as _core_models  # Registers core tables on Base.metadata
 from bot_core.domain.base import Base
+from bot_core.domain.models import Invite, User
 
-_ = _core_models
-config = context.config
-target_metadata = Base.metadata
+__all__: Final[tuple[str, ...]] = ("Invite", "User", "config", "target_metadata")
+
+config: Final[Config] = context.config
+target_metadata: Final[MetaData] = Base.metadata
 
 
 def _get_dsn() -> str:

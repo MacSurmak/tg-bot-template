@@ -1,8 +1,8 @@
 # ==============================================================================
 # NON-SECRET RUNTIME CONFIGURATION (validated via Pydantic v2 at startup)
 # Copy this file to `config.yaml` and adjust values for your bot.
-# Secrets (BOT_TOKEN, DB_DSN, REDIS_URL, ENCRYPTION_KEY, WEBHOOK_SECRET) belong
-# strictly in .env.
+# All secrets (BOT_TOKEN, DB_*, REDIS_URL, ENCRYPTION_KEY, WEBHOOK_SECRET,
+# TELEGRAM_API_ID, TELEGRAM_API_HASH) belong strictly in .env.
 # ==============================================================================
 
 app:
@@ -31,9 +31,10 @@ telegram:
   # - "whitelist":   only admins and manually authorized users (via /admin -> Users)
   # - "invite_only": unauthorized users need a single-use `/start inv_<token>` link
   auth_mode: "open"
-  # Optional Local Bot API Server base URL (e.g. "http://telegram-bot-api:8081" with
-  # `--profile local-api`) to lift file limits to 2000 MB. Leave empty for cloud api.telegram.org.
-  local_api_url: ""
+  # Set true to route Bot API through the local sidecar (`http://telegram-bot-api:8081`)
+  # for 2000 MB file uploads/downloads. Requires TELEGRAM_API_ID & TELEGRAM_API_HASH in .env
+  # and starting via `make up-local-api`.
+  use_local_api: false
 
 throttling:
   # Minimum milliseconds between consecutive inline button clicks per user (anti-double-click)

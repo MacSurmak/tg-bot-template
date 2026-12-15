@@ -72,9 +72,10 @@ class HealthServer:
         app = web.Application()
         app.router.add_get("/health/live", self._handle_live)
         app.router.add_get("/health/ready", self._handle_ready)
-        self._runner = web.AppRunner(app)
-        await self._runner.setup()
-        site = web.TCPSite(self._runner, host=self._host, port=self._port)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self._runner = runner
+        site = web.TCPSite(runner, host=self._host, port=self._port)
         await site.start()
         logger.info("Healthcheck server listening on http://{}:{}", self._host, self._port)
 

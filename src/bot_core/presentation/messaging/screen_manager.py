@@ -92,14 +92,10 @@ class ScreenManager:
 
     async def _load_screen_msg_id(self, chat_id: int) -> int | None:
         """Reads the active interactive screen message ID from internal Redis."""
-        raw: object = await self._redis.get(RedisKeys.active_screen(chat_id))
+        raw: bytes | str | None = await self._redis.get(RedisKeys.active_screen(chat_id))
         if raw is None:
             return None
-        try:
-            return int(str(raw))
-        except ValueError:
-            logger.warning("Corrupted Redis screen ID for chat {}: {!r}", chat_id, raw)
-            return None
+        return int(raw)
 
     async def _save_screen_msg_id(self, chat_id: int, msg_id: int | None) -> None:
         """Persists the active screen message ID in AOF-backed Redis."""

@@ -2,18 +2,18 @@
 
 Responsibility:
     Loads non-secret runtime parameters from `config.yaml` and secret credentials /
-    connection DSNs strictly from environment variables, validating every field
+    connection parameters strictly from environment variables, validating every field
     fail-fast before any service starts.
 
 Invariants:
-    - Secrets (`BOT_TOKEN`, `DB_DSN` / `POSTGRES_*`, `REDIS_URL`, optional
-      `ENCRYPTION_KEY` and `WEBHOOK_SECRET`) MUST come exclusively from environment
-      variables; never stored in `config.yaml`.
-    - Single Source of Truth for DB credentials: either set `DB_DSN` (external PG 18
-      or SQLite) OR set `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (local
-      compose Postgres) — never duplicate the password in two places.
+    - Secrets (`BOT_TOKEN`, `DB_*`, `REDIS_URL`, optional `ENCRYPTION_KEY`,
+      `WEBHOOK_SECRET`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`) MUST come exclusively
+      from environment variables; never stored in `config.yaml`.
+    - Single uniform DB configuration format (`DB_HOST`, `DB_PORT`, `DB_NAME`,
+      `DB_USER`, `DB_PASSWORD`) for both local compose Postgres and external PG 18.
+    - When `telegram.use_local_api` is true, `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`
+      are enforced fail-fast at startup.
     - Zero fallback defaults for required secrets (`NO-ENV-FALLBACK`).
-    - Zero side effects on module import; `load_settings()` is invoked explicitly by main.
     - All settings models are frozen (`ConfigDict(frozen=True, extra="forbid")`).
 
 Dependencies:
@@ -49,8 +49,8 @@ from bot_core.domain.enums import AuthMode
 from bot_core.domain.exceptions import StartupValidationError
 
 _DEFAULT_CONFIG_FILENAME: Final[str] = "config.yaml"
-_DEFAULT_POSTGRES_HOST: Final[str] = "postgres"
-_DEFAULT_POSTGRES_PORT: Final[str] = "5432"
+_LOCAL_BOT_API_URL: Final[str] = "http://telegram-bot-api:8081"
+_MAX_PORT: Final[int] = 65535
 _VALID_LOG_LEVELS: Final[frozenset[str]] = frozenset(
     {"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"}
 )
@@ -91,13 +91,18 @@ class AppSettings(_StrictModel):
 
 
 class TelegramSettings(_StrictModel):
-    """Telegram access policy, admin list, localization, and optional Local Bot API URL."""
+    """Telegram access policy, admin list, localization, and Local Bot API toggle."""
 
     admin_ids: tuple[int, ...] = Field(min_length=1)
     default_language: str = Field(min_length=2, max_length=10)
     supported_languages: tuple[str, ...] = Field(min_length=1)
     auth_mode: AuthMode
-    local_api_url: str
+    use_local_api: bool
+
+    @property
+    def local_api_url(self) -> str:
+        """Returns the internal Local Bot API base URL when `use_local_api` is enabled."""
+        return _LOCAL_BOT_API_URL if self.use_local_api else ""
 
     @field_validator("admin_ids")
     @classmethod
@@ -107,15 +112,6 @@ class TelegramSettings(_StrictModel):
                 msg = f"Admin Telegram ID must be positive, got {admin_id}"
                 raise ValueError(msg)
         return value
-
-    @field_validator("local_api_url")
-    @classmethod
-    def _validate_local_api_url(cls, value: str) -> str:
-        cleaned = value.strip()
-        if cleaned and not cleaned.startswith(("http://", "https://")):
-            msg = "telegram.local_api_url must start with 'http://' or 'https://' when set"
-            raise ValueError(msg)
-        return cleaned
 
     @model_validator(mode="after")
     def _validate_default_in_supported(self) -> TelegramSettings:
@@ -196,6 +192,8 @@ class SecretsSettings(_StrictModel):
     redis_url: SecretStr
     encryption_key: SecretStr | None = None
     webhook_secret: SecretStr | None = None
+    telegram_api_id: SecretStr | None = None
+    telegram_api_hash: SecretStr | None = None
 
 
 class _YamlRootSettings(_StrictModel):
@@ -251,43 +249,37 @@ def _optional_env(env: Mapping[str, str], key: str) -> SecretStr | None:
 
 
 def resolve_db_dsn(env: Mapping[str, str]) -> str:
-    """Resolves the async database DSN from either `DB_DSN` or `POSTGRES_*` variables.
-
-    Priority:
-        1. Explicit `DB_DSN` (for external homelab PG 18 or SQLite).
-        2. Auto-assembled `postgresql+asyncpg://...` from `POSTGRES_USER`,
-           `POSTGRES_PASSWORD`, and `POSTGRES_DB` (single password source for
-           local Docker Compose Postgres).
+    """Builds the canonical asyncpg DSN from the 5 uniform `DB_*` environment variables.
 
     Raises:
-        StartupValidationError: If neither `DB_DSN` nor complete `POSTGRES_*` vars are set.
+        StartupValidationError: If any of `DB_HOST`, `DB_PORT`, `DB_NAME`,
+            `DB_USER`, or `DB_PASSWORD` is missing, blank, or has an invalid port.
     """
-    explicit = env.get("DB_DSN", "").strip()
-    if explicit:
-        return explicit
+    host = _require_env(env, "DB_HOST")
+    port_raw = _require_env(env, "DB_PORT")
+    try:
+        port = int(port_raw)
+    except ValueError as exc:
+        msg = f"Environment variable 'DB_PORT' must be an integer, got '{port_raw}'"
+        raise StartupValidationError(msg) from exc
+    if not (1 <= port <= _MAX_PORT):
+        msg = f"Environment variable 'DB_PORT' must be between 1 and {_MAX_PORT}, got {port}"
+        raise StartupValidationError(msg)
 
-    pg_user = env.get("POSTGRES_USER", "").strip()
-    pg_password = env.get("POSTGRES_PASSWORD", "").strip()
-    pg_db = env.get("POSTGRES_DB", "").strip()
-    if pg_user and pg_password and pg_db:
-        pg_host = env.get("POSTGRES_HOST", "").strip() or _DEFAULT_POSTGRES_HOST
-        pg_port = env.get("POSTGRES_PORT", "").strip() or _DEFAULT_POSTGRES_PORT
-        return (
-            f"postgresql+asyncpg://{quote_plus(pg_user)}:{quote_plus(pg_password)}"
-            f"@{pg_host}:{pg_port}/{quote_plus(pg_db)}"
-        )
-
-    msg = (
-        "Missing database configuration: set either 'DB_DSN' (external DB / SQLite) "
-        "or 'POSTGRES_USER', 'POSTGRES_PASSWORD', and 'POSTGRES_DB' (local Postgres)"
+    name = _require_env(env, "DB_NAME")
+    user = _require_env(env, "DB_USER")
+    password = _require_env(env, "DB_PASSWORD")
+    return (
+        f"postgresql+asyncpg://{quote_plus(user)}:{quote_plus(password)}"
+        f"@{host}:{port}/{quote_plus(name)}"
     )
-    raise StartupValidationError(msg)
 
 
 def load_settings(
     *,
     config_path: Path | None = None,
     env: Mapping[str, str] | None = None,
+    db_dsn_override: str | None = None,
 ) -> Settings:
     """Loads and validates config.yaml and required environment secrets.
 
@@ -295,6 +287,7 @@ def load_settings(
         config_path: Explicit path to YAML file. When None, reads CONFIG_PATH env
             variable if present, otherwise defaults to `./config.yaml`.
         env: Optional environment mapping for deterministic testing; defaults to os.environ.
+        db_dsn_override: Optional explicit DSN override for offline SQLite test fixtures.
 
     Returns:
         Validated immutable Settings instance.
@@ -321,12 +314,24 @@ def load_settings(
 
     try:
         yaml_cfg = _YamlRootSettings.model_validate(raw_yaml)
+        db_dsn = db_dsn_override if db_dsn_override is not None else resolve_db_dsn(source_env)
+        tg_api_id = _optional_env(source_env, "TELEGRAM_API_ID")
+        tg_api_hash = _optional_env(source_env, "TELEGRAM_API_HASH")
+        if yaml_cfg.telegram.use_local_api and (tg_api_id is None or tg_api_hash is None):
+            msg = (
+                "telegram.use_local_api is true, so TELEGRAM_API_ID and "
+                "TELEGRAM_API_HASH must be set in .env"
+            )
+            raise StartupValidationError(msg)
+
         secrets = SecretsSettings(
             bot_token=SecretStr(_require_env(source_env, "BOT_TOKEN")),
-            db_dsn=SecretStr(resolve_db_dsn(source_env)),
+            db_dsn=SecretStr(db_dsn),
             redis_url=SecretStr(_require_env(source_env, "REDIS_URL")),
             encryption_key=_optional_env(source_env, "ENCRYPTION_KEY"),
             webhook_secret=_optional_env(source_env, "WEBHOOK_SECRET"),
+            telegram_api_id=tg_api_id,
+            telegram_api_hash=tg_api_hash,
         )
     except ValidationError as exc:
         msg = f"Configuration validation failed: {exc}"

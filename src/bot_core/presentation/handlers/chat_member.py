@@ -17,6 +17,8 @@ Extension Point:
 
 from __future__ import annotations
 
+from typing import Final
+
 from aiogram import F, Router
 from aiogram.filters import KICKED, MEMBER, ChatMemberUpdatedFilter
 from aiogram.types import ChatMemberUpdated
@@ -25,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot_core.infrastructure.db.repos.user_repo import UserRepository
 
-router = Router(name="chat_member")
+router: Final[Router] = Router(name="chat_member")
 
 
 @router.my_chat_member(

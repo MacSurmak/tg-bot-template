@@ -6,14 +6,14 @@ Responsibility:
     2. `FernetVault` rejects tampered ciphertexts and wrong keys with `DecryptionError`.
     3. `FernetVault` fails fast with `StartupValidationError` on malformed keys.
     4. `format_user_dt` converts UTC timestamps accurately across DST boundaries.
-    5. `format_user_dt` rejects naive datetimes (`ValueError`) and falls back to UTC
-       on unknown IANA timezone names without crashing.
+    5. `format_user_dt` fails fast on naive datetimes (`ValueError`) and invalid IANA
+       timezone names (`ZoneInfoNotFoundError`).
 
 Invariants:
     - Zero external I/O or network dependencies.
 
 Dependencies:
-    datetime, cryptography.fernet, pytest, bot_core.domain.exceptions,
+    datetime, zoneinfo, cryptography.fernet, pytest, bot_core.domain.exceptions,
     bot_core.infrastructure.crypto.fernet,
     bot_core.presentation.messaging.timefmt.
 
@@ -24,6 +24,7 @@ Extension Point:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfoNotFoundError
 
 import pytest
 from cryptography.fernet import Fernet
@@ -78,11 +79,12 @@ def test_format_user_dt_handles_dst_and_timezones() -> None:
     assert format_user_dt(summer_utc, user_timezone="America/Los_Angeles") == "2026-07-15 11:30"
 
 
-def test_format_user_dt_rejects_naive_and_falls_back_on_bad_tz() -> None:
-    """Rejects naive datetimes strictly and falls back to UTC on invalid IANA zones."""
+def test_format_user_dt_fails_fast_on_naive_and_invalid_tz() -> None:
+    """Rejects naive datetimes (ValueError) and unknown IANA zones (ZoneInfoNotFoundError)."""
     naive_dt = datetime(2026, 6, 1, 12, 0, tzinfo=UTC).replace(tzinfo=None)
     with pytest.raises(ValueError, match="timezone-aware"):
         format_user_dt(naive_dt, user_timezone="UTC")
 
     aware_dt = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-    assert format_user_dt(aware_dt, user_timezone="Mars/Olympus_Mons") == "2026-06-01 12:00"
+    with pytest.raises(ZoneInfoNotFoundError):
+        format_user_dt(aware_dt, user_timezone="Mars/Olympus_Mons")

@@ -33,7 +33,7 @@ from bot_core.config.settings import ThrottlingSettings
 from bot_core.domain.models import User
 from bot_core.infrastructure.redis.client import RedisKeys
 from bot_core.presentation.messaging.screen_manager import Responder
-from bot_core.presentation.middlewares.db import MiddlewareData
+from bot_core.presentation.middlewares.db import HandlerResult, MiddlewareData
 
 _ESCALATION_STEP_TWO: Final[int] = 2
 _ESCALATION_BLOCK_THRESHOLD: Final[int] = 3
@@ -114,10 +114,10 @@ class ThrottlingMiddleware(BaseMiddleware):
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, MiddlewareData], Awaitable[object]],
+        handler: Callable[[TelegramObject, MiddlewareData], Awaitable[HandlerResult]],
         event: TelegramObject,
         data: MiddlewareData,
-    ) -> object:
+    ) -> HandlerResult:
         """Enforces callback lock or message anti-flood before delegating."""
         raw_user = data.get("user")
         if not isinstance(raw_user, User):

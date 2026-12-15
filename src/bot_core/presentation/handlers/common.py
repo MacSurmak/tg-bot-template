@@ -23,6 +23,7 @@ Extension Point:
 from __future__ import annotations
 
 import html
+from typing import Final
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
@@ -44,7 +45,7 @@ from bot_core.presentation.keyboards.common_kb import (
 from bot_core.presentation.messaging.screen_manager import Responder
 from bot_core.presentation.middlewares.auth import INVITE_PAYLOAD_PREFIX
 
-router = Router(name="common")
+router: Final[Router] = Router(name="common")
 
 
 @router.message(CommandStart(deep_link=True))

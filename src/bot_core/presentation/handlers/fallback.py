@@ -18,6 +18,8 @@ Extension Point:
 
 from __future__ import annotations
 
+from typing import Final
+
 from aiogram import Router
 from aiogram.types import Message
 
@@ -25,7 +27,7 @@ from bot_core.domain.models import User
 from bot_core.presentation.keyboards.common_kb import main_menu_kb
 from bot_core.presentation.messaging.screen_manager import Responder
 
-router = Router(name="fallback")
+router: Final[Router] = Router(name="fallback")
 
 
 @router.message()

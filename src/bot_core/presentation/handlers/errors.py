@@ -38,7 +38,7 @@ from bot_core.infrastructure.redis.client import RedisKeys
 from bot_core.lexicon.loader import LexiconRegistry
 from bot_core.presentation.messaging.screen_manager import Responder
 
-router = Router(name="global_errors")
+router: Final[Router] = Router(name="global_errors")
 _MAX_DETAILS_LEN: Final[int] = 400
 
 

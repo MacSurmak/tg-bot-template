@@ -47,7 +47,7 @@ from bot_core.presentation.messaging.screen_manager import Responder
 from bot_core.presentation.middlewares.auth import INVITE_PAYLOAD_PREFIX
 from bot_core.presentation.states import AdminBroadcastState
 
-router = Router(name="admin")
+router: Final[Router] = Router(name="admin")
 _USERS_PAGE_SIZE: Final[int] = 6
 
 

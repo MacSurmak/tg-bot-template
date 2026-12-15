@@ -9,7 +9,8 @@ Invariants:
     - Guarantees session cleanup when the update completes or raises.
 
 Dependencies:
-    aiogram, sqlalchemy.
+    aiogram, sqlalchemy, bot_core.domain.models,
+    bot_core.presentation.messaging.screen_manager.
 
 Extension Point:
     Do not embed business queries here; downstream middlewares and handlers
@@ -22,9 +23,15 @@ from collections.abc import Awaitable, Callable
 
 from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject
+from aiogram.types import User as TgUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-type MiddlewareData = dict[str, object]
+from bot_core.domain.models import User
+from bot_core.presentation.messaging.screen_manager import Responder
+
+type MiddlewareValue = AsyncSession | User | Responder | TgUser | str | int | bool | None
+type MiddlewareData = dict[str, MiddlewareValue]
+type HandlerResult = str | int | bool | None
 
 
 class DbSessionMiddleware(BaseMiddleware):
@@ -37,10 +44,10 @@ class DbSessionMiddleware(BaseMiddleware):
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, MiddlewareData], Awaitable[object]],
+        handler: Callable[[TelegramObject, MiddlewareData], Awaitable[HandlerResult]],
         event: TelegramObject,
         data: MiddlewareData,
-    ) -> object:
+    ) -> HandlerResult:
         """Opens an AsyncSession, injects it into `data`, and delegates to the next step."""
         async with self._session_factory() as session:
             data["session"] = session

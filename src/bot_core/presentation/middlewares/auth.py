@@ -31,7 +31,7 @@ from bot_core.config.settings import Settings
 from bot_core.domain.enums import AuthMode
 from bot_core.domain.models import User
 from bot_core.presentation.messaging.screen_manager import Responder
-from bot_core.presentation.middlewares.db import MiddlewareData
+from bot_core.presentation.middlewares.db import HandlerResult, MiddlewareData
 
 INVITE_PAYLOAD_PREFIX: Final[str] = "inv_"
 _DEEP_LINK_PARTS: Final[int] = 2
@@ -45,16 +45,21 @@ def _extract_inner_event(event: TelegramObject) -> Message | CallbackQuery | Non
         if isinstance(event.callback_query, CallbackQuery):
             return event.callback_query
         return None
-    if isinstance(event, (Message, CallbackQuery)):
+    if isinstance(event, Message):
+        return event
+    if isinstance(event, CallbackQuery):
         return event
     return None
 
 
 def _is_invite_start(inner: Message | CallbackQuery | None) -> bool:
     """Returns True when the event is a `/start inv_<token>` activation command."""
-    if not isinstance(inner, Message) or inner.text is None:
+    if not isinstance(inner, Message):
         return False
-    parts = inner.text.strip().split(maxsplit=1)
+    text = inner.text
+    if text is None:
+        return False
+    parts = text.strip().split(maxsplit=1)
     return (
         len(parts) == _DEEP_LINK_PARTS
         and parts[0].startswith("/start")
@@ -72,10 +77,10 @@ class AuthMiddleware(BaseMiddleware):
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, MiddlewareData], Awaitable[object]],
+        handler: Callable[[TelegramObject, MiddlewareData], Awaitable[HandlerResult]],
         event: TelegramObject,
         data: MiddlewareData,
-    ) -> object:
+    ) -> HandlerResult:
         """Permits authorized users and invite activations; blocks unauthorized traffic."""
         if self._auth_mode == AuthMode.OPEN:
             return await handler(event, data)

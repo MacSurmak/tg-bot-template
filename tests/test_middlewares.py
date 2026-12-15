@@ -22,6 +22,7 @@ Extension Point:
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -48,7 +49,7 @@ def _make_message(user_id: int, text: str) -> Message:
     """Builds a minimal incoming Message object for middleware tests."""
     return Message(
         message_id=1,
-        date=1700000000,
+        date=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
         chat=Chat(id=user_id, type="private"),
         text=text,
     )

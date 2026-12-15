@@ -18,3 +18,5 @@ build/
 .coverage.*
 coverage.xml
 htmlcov/
+
+.ai/validation_report.txt
