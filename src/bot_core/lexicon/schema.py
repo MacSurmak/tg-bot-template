@@ -29,11 +29,12 @@ class _LexiconSection(BaseModel):
 
 
 class CommonLexicon(_LexiconSection):
-    """Core user-facing commands, menus, and navigation button captions."""
+    """Core user-facing commands, menus, timezone selector, and navigation buttons."""
 
     cmd_start_desc: str = Field(min_length=1)
     cmd_help_desc: str = Field(min_length=1)
     cmd_lang_desc: str = Field(min_length=1)
+    cmd_tz_desc: str = Field(min_length=1)
     cmd_cancel_desc: str = Field(min_length=1)
     cmd_admin_desc: str = Field(min_length=1)
 
@@ -43,12 +44,18 @@ class CommonLexicon(_LexiconSection):
     help_text: str = Field(min_length=1)
     lang_choose: str = Field(min_length=1)
     lang_updated: str = Field(min_length=1)
+    tz_choose: str = Field(min_length=1)
+    tz_prompt_custom: str = Field(min_length=1)
+    tz_updated: str = Field(min_length=1)
+    tz_invalid: str = Field(min_length=1)
     cancel_done: str = Field(min_length=1)
     cancel_nothing: str = Field(min_length=1)
     fallback_hint: str = Field(min_length=1)
 
     btn_help: str = Field(min_length=1)
     btn_lang: str = Field(min_length=1)
+    btn_tz: str = Field(min_length=1)
+    btn_tz_custom: str = Field(min_length=1)
     btn_admin: str = Field(min_length=1)
     btn_back_main: str = Field(min_length=1)
     btn_cancel: str = Field(min_length=1)
@@ -57,32 +64,53 @@ class CommonLexicon(_LexiconSection):
 
 
 class AdminLexicon(_LexiconSection):
-    """Administrator panel texts, user management, invites, broadcast, and alerts."""
+    """Administrator panel texts, user management, search, invites, broadcast, and alerts."""
 
     panel_title: str = Field(min_length=1)
     users_title: str = Field(min_length=1)
     users_empty: str = Field(min_length=1)
+    user_search_prompt: str = Field(min_length=1)
+    user_search_empty: str = Field(min_length=1)
+    user_search_results: str = Field(min_length=1)
+    user_card: str = Field(min_length=1)
     user_toggled: str = Field(min_length=1)
+    user_ban_updated: str = Field(min_length=1)
+    invites_title: str = Field(min_length=1)
+    invites_empty: str = Field(min_length=1)
     invite_created: str = Field(min_length=1)
+    invite_revoked: str = Field(min_length=1)
     broadcast_prompt: str = Field(min_length=1)
     broadcast_confirm: str = Field(min_length=1)
     broadcast_done: str = Field(min_length=1)
     alert_error_title: str = Field(min_length=1)
 
     btn_users: str = Field(min_length=1)
+    btn_invites: str = Field(min_length=1)
     btn_invite: str = Field(min_length=1)
     btn_broadcast: str = Field(min_length=1)
+    btn_search_user: str = Field(min_length=1)
+    btn_ban: str = Field(min_length=1)
+    btn_unban: str = Field(min_length=1)
+    btn_grant_access: str = Field(min_length=1)
+    btn_revoke_access: str = Field(min_length=1)
+    btn_back_users: str = Field(min_length=1)
     btn_confirm_send: str = Field(min_length=1)
     btn_back_admin: str = Field(min_length=1)
     status_active: str = Field(min_length=1)
     status_blocked: str = Field(min_length=1)
+    status_banned: str = Field(min_length=1)
+    status_unbanned: str = Field(min_length=1)
+    status_yes: str = Field(min_length=1)
+    status_no: str = Field(min_length=1)
 
 
 class ErrorsLexicon(_LexiconSection):
-    """Access control, rate-limit, and unexpected error messages."""
+    """Access control, ban, rate-limit, and unexpected error messages."""
 
     access_denied: str = Field(min_length=1)
     access_denied_alert: str = Field(min_length=1)
+    user_banned: str = Field(min_length=1)
+    user_banned_alert: str = Field(min_length=1)
     admin_only: str = Field(min_length=1)
     throttling_warning: str = Field(min_length=1)
     callback_locked: str = Field(min_length=1)

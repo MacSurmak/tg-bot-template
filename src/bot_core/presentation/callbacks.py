@@ -21,7 +21,7 @@ from aiogram.filters.callback_data import CallbackData
 
 
 class MenuCb(CallbackData, prefix="mn"):
-    """Main navigation actions (main, help, lang, cancel)."""
+    """Main navigation actions (main, help, lang, tz, tz_custom, cancel)."""
 
     action: str
 
@@ -30,6 +30,12 @@ class LangCb(CallbackData, prefix="lg"):
     """Interface language selection callback."""
 
     code: str
+
+
+class TzCb(CallbackData, prefix="tz"):
+    """Preset IANA timezone selection callback."""
+
+    name: str
 
 
 class AdminCb(CallbackData, prefix="ad"):

@@ -2,7 +2,7 @@
 
 Responsibility:
     Defines the minimal universal tables required by any Telegram bot:
-    - `User`: identity, role, language, IANA timezone, and activity/auth status.
+    - `User`: identity, role, language, IANA timezone, and activity/auth/ban status.
       (Ephemeral UI state like active screen message IDs lives in internal Redis.)
     - `Invite`: single-use invitation tokens for `invite_only` authorization mode.
 
@@ -31,7 +31,7 @@ from bot_core.domain.enums import UserRole
 
 
 class User(TimestampMixin, Base):
-    """Persistent Telegram user record with localization and IANA timezone."""
+    """Persistent Telegram user record with localization, timezone, and access flags."""
 
     __tablename__ = "users"
 
@@ -44,6 +44,7 @@ class User(TimestampMixin, Base):
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     is_authorized: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_banned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     @property

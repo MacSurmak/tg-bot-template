@@ -1,21 +1,27 @@
-"""Outer authorization middleware enforcing open, whitelist, or invite_only policy.
+"""Access control outer middleware supporting bans and open / whitelist / invite_only modes.
 
 Responsibility:
-    Checks `data["user"]` hydrated by `UserContextMiddleware` against the configured
-    `AuthMode`. Allows `/start inv_<token>` messages through so `common.py` can
-    redeem single-use invite links, and rejects unauthorized updates loudly with
-    localized error messages.
+    Checks `data["user"]` hydrated by `UserContextMiddleware` against:
+    1. Universal hard ban (`user.is_banned`) across ALL auth modes (except admins).
+    2. Configured `telegram.auth_mode`:
+       - `open`: permits all non-banned users.
+       - `whitelist`: permits only admins and users with `is_authorized=True`.
+       - `invite_only`: permits admins, authorized users, and `/start inv_<token>`
+         deep-link activation messages.
 
 Invariants:
-    - Zero database writes on authorized requests (unlike anti-pattern UPSERTs).
-    - Runs strictly as `outer_middleware` BEFORE any router filters or handlers.
+    - Runs AFTER `UserContextMiddleware` (zero extra DB queries or UPSERTs per click).
+    - Hard bans are enforced even in `open` mode.
+    - Administrators bypass all access restrictions automatically.
 
 Dependencies:
-    aiogram, loguru, bot_core.config.settings, bot_core.domain.enums,
-    bot_core.domain.models, bot_core.presentation.messaging.screen_manager.
+    collections.abc, typing, aiogram, loguru, bot_core.config.settings,
+    bot_core.domain.enums, bot_core.domain.models,
+    bot_core.presentation.messaging.screen_manager,
+    bot_core.presentation.middlewares.db.
 
 Extension Point:
-    Extend `_is_invite_start` if additional public deep-link prefixes should bypass auth.
+    Extend with subscription/plan checks or role-based feature gates in feature routers.
 """
 
 from __future__ import annotations
@@ -54,7 +60,7 @@ def _extract_inner_event(event: TelegramObject) -> Message | CallbackQuery | Non
 
 def _is_invite_start(inner: Message | CallbackQuery | None) -> bool:
     """Returns True when the event is a `/start inv_<token>` activation command."""
-    if not isinstance(inner, Message):
+    if inner is None or not isinstance(inner, Message):
         return False
     text = inner.text
     if text is None:
@@ -67,8 +73,25 @@ def _is_invite_start(inner: Message | CallbackQuery | None) -> bool:
     )
 
 
+async def _notify_denied(
+    *,
+    inner: Message | CallbackQuery | None,
+    user: User,
+    responder: Responder,
+    alert_text: str,
+    notice_text: str,
+) -> None:
+    """Sends a localized denial alert or notice depending on event type."""
+    if inner is None:
+        return
+    if isinstance(inner, CallbackQuery):
+        await inner.answer(alert_text, show_alert=True)
+    elif isinstance(inner, Message):
+        await responder.send_to(chat_id=user.telegram_id, text=notice_text)
+
+
 class AuthMiddleware(BaseMiddleware):
-    """Enforces bot-wide access control policy (`open` | `whitelist` | `invite_only`)."""
+    """Enforces universal user bans and bot-wide access control policy."""
 
     def __init__(self, settings: Settings) -> None:
         """Initializes middleware with validated Settings."""
@@ -81,18 +104,37 @@ class AuthMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: MiddlewareData,
     ) -> HandlerResult:
-        """Permits authorized users and invite activations; blocks unauthorized traffic."""
-        if self._auth_mode == AuthMode.OPEN:
-            return await handler(event, data)
-
+        """Blocks banned users in all modes and enforces whitelist/invite_only policies."""
         raw_user = data.get("user")
         if not isinstance(raw_user, User):
             return await handler(event, data)
 
-        if raw_user.is_admin or raw_user.is_authorized:
+        if raw_user.is_admin:
             return await handler(event, data)
 
         inner = _extract_inner_event(event)
+        raw_responder = data.get("responder")
+        responder = raw_responder if isinstance(raw_responder, Responder) else None
+
+        if raw_user.is_banned:
+            logger.warning(
+                "Banned user blocked: telegram_id={}, username={}",
+                raw_user.telegram_id,
+                raw_user.username,
+            )
+            if responder is not None:
+                await _notify_denied(
+                    inner=inner,
+                    user=raw_user,
+                    responder=responder,
+                    alert_text=responder.l10n.errors.user_banned_alert,
+                    notice_text=responder.l10n.errors.user_banned,
+                )
+            return None
+
+        if self._auth_mode == AuthMode.OPEN or raw_user.is_authorized:
+            return await handler(event, data)
+
         if self._auth_mode == AuthMode.INVITE_ONLY and _is_invite_start(inner):
             return await handler(event, data)
 
@@ -101,17 +143,12 @@ class AuthMiddleware(BaseMiddleware):
             raw_user.telegram_id,
             raw_user.username,
         )
-
-        raw_responder = data.get("responder")
-        if isinstance(raw_responder, Responder):
-            if isinstance(inner, CallbackQuery):
-                await inner.answer(
-                    raw_responder.l10n.errors.access_denied_alert,
-                    show_alert=True,
-                )
-            elif isinstance(inner, Message):
-                await raw_responder.send_to(
-                    chat_id=raw_user.telegram_id,
-                    text=raw_responder.l10n.errors.access_denied,
-                )
+        if responder is not None:
+            await _notify_denied(
+                inner=inner,
+                user=raw_user,
+                responder=responder,
+                alert_text=responder.l10n.errors.access_denied_alert,
+                notice_text=responder.l10n.errors.access_denied,
+            )
         return None

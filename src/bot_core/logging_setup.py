@@ -31,6 +31,7 @@ _LOG_ROTATION_SIZE: Final[str] = "20 MB"
 _LOG_RETENTION_COUNT: Final[int] = 5
 _DEFAULT_MUTED_LOGGERS: Final[tuple[str, ...]] = (
     "aiogram.event",
+    "aiogram.middlewares",
     "aiogram.utils.callback_answer",
     "aiohttp.access",
 )

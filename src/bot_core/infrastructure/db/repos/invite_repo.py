@@ -1,8 +1,8 @@
 """Repository for single-use deep-link invitation tokens.
 
 Responsibility:
-    Creates cryptographically random invite tokens and atomically redeems them
-    when an invited user launches `/start inv_<token>`.
+    Creates cryptographically random invite tokens, lists active unused invites,
+    revokes unused invites, and atomically redeems them on `/start inv_<token>`.
 
 Invariants:
     - Tokens are generated using `secrets.token_urlsafe(16)`.
@@ -44,6 +44,29 @@ class InviteRepository:
         self._session.add(invite)
         await self._session.flush()
         return invite
+
+    async def list_active(self, *, limit: int = 10) -> list[Invite]:
+        """Returns up to `limit` newest unused invitation tokens."""
+        stmt = (
+            select(Invite)
+            .where(Invite.is_used.is_(False))
+            .order_by(Invite.id.desc())
+            .limit(limit)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def revoke(self, invite_id: int) -> bool:
+        """Deletes an unused invite by ID; returns True if an unused row was removed."""
+        stmt = select(Invite).where(
+            Invite.id == invite_id,
+            Invite.is_used.is_(False),
+        )
+        invite = await self._session.scalar(stmt)
+        if invite is None:
+            return False
+        await self._session.delete(invite)
+        await self._session.flush()
+        return True
 
     async def redeem(self, *, token: str, user_id: int) -> bool:
         """Marks an unused invite as redeemed by `user_id`.

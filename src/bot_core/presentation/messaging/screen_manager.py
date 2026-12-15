@@ -1,32 +1,31 @@
-"""Single-Active-Screen UI engine (`ScreenManager`) and per-update `Responder`.
+"""Single-active-bottom-screen manager (`ScreenManager`) and per-update `Responder`.
 
 Responsibility:
-    Enforces the template's core UX invariant across ALL scenarios and restarts:
-    - Strictly ONE active interactive message with inline buttons exists per chat.
-    - The active interactive message is ALWAYS at the bottom of the screen.
-    - On `CallbackQuery`, edits the active screen in place (zero flicker).
-    - On any user `Message` or background push screen, deletes the previous screen
-      (falling back to `edit_reply_markup(None)` if older than Telegram's 48h delete
-      window) and sends the new screen below, persisting `ui:screen:{chat_id}` in
-      AOF-backed internal Redis (keeping PostgreSQL free of ephemeral UI writes).
+    Enforces the core UI invariant across every interaction (commands, inline
+    button clicks, text/media screens, fallback inputs, and background cron pushes):
+    at any moment a chat has AT MOST ONE active interactive message with inline
+    buttons, always positioned at the bottom of the chat.
 
 Invariants:
-    - Per-chat `asyncio.Lock` serializes concurrent updates for the same chat so two
-      screens are never emitted simultaneously.
-    - Handles `TelegramRetryAfter` (single backoff retry), `TelegramBadRequest`
-      ("message is not modified", >48h deletion), and `TelegramForbiddenError`
-      (automatically sets `user.is_active = False` in PostgreSQL).
-    - Supports explicit `lang` override when notifying another user or admin.
+    - Ephemeral active screen message IDs are persisted in AOF-backed internal Redis
+      (`ui:screen:{chat_id}`), keeping the PostgreSQL `users` table clean.
+    - Per-chat `asyncio.Lock` prevents concurrent updates from spawning duplicate screens.
+    - Editing in place is used ONLY when a text-only callback originates from the
+      currently active text-only screen message; media↔text transitions, new user
+      messages, or `force_new=True` retire the prior screen and send a fresh one below.
+    - Retiring falls back to `edit_reply_markup(reply_markup=None)` when Telegram
+      refuses deletion (e.g., message older than 48 hours).
+    - `TelegramForbiddenError` automatically marks `users.is_active = False` in PostgreSQL.
 
 Dependencies:
     asyncio, aiogram, loguru, redis.asyncio, sqlalchemy,
-    bot_core.infrastructure.db.repos.user_repo,
-    bot_core.infrastructure.redis.client,
-    bot_core.lexicon.loader, bot_core.presentation.messaging.splitter.
+    bot_core.infrastructure.db.repos.user_repo, bot_core.infrastructure.redis.client,
+    bot_core.lexicon.loader, bot_core.lexicon.schema,
+    bot_core.presentation.messaging.splitter.
 
 Extension Point:
-    Inject `responder: Responder` into any handler and call `await responder.show_screen(...)`.
-    For cron/background pushes, call `await screen_manager.push_screen(chat_id=..., ...)`.
+    Extend `ScreenManager` with additional media methods (e.g. `video`, `audio`)
+    while preserving the same lock + retire + persist Redis sequence.
 """
 
 from __future__ import annotations
@@ -35,13 +34,8 @@ import asyncio
 from typing import Final
 
 from aiogram import Bot
-from aiogram.exceptions import (
-    TelegramAPIError,
-    TelegramBadRequest,
-    TelegramForbiddenError,
-    TelegramRetryAfter,
-)
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InputFile, Message
 from loguru import logger
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -53,14 +47,16 @@ from bot_core.lexicon.schema import LexiconSchema
 from bot_core.presentation.messaging.splitter import split_html_text
 
 _NOT_MODIFIED_MARKER: Final[str] = "message is not modified"
-_MESSAGE_NOT_FOUND_MARKERS: Final[tuple[str, ...]] = (
-    "message to delete not found",
-    "message to edit not found",
-)
+_TELEGRAM_CAPTION_LIMIT: Final[int] = 1024
+
+
+def _is_media_message(msg: Message) -> bool:
+    """Returns True when a Telegram Message carries photo/document/video/audio media."""
+    return bool(msg.photo or msg.document or msg.video or msg.audio or msg.animation)
 
 
 class ScreenManager:
-    """Process-wide coordinator guaranteeing one active bottom screen per chat."""
+    """Manages the single-active-bottom-screen lifecycle across all chats."""
 
     def __init__(
         self,
@@ -70,18 +66,18 @@ class ScreenManager:
         session_factory: async_sessionmaker[AsyncSession],
         lexicon: LexiconRegistry,
     ) -> None:
-        """Initializes ScreenManager with Bot, Redis client, DB session factory, and Lexicon."""
+        """Initializes ScreenManager with Bot, internal Redis, DB factory, and Lexicon."""
         self._bot = bot
         self._redis = redis_client
         self._session_factory = session_factory
         self._lexicon = lexicon
-        self._chat_locks: dict[int, asyncio.Lock] = {}
+        self._locks: dict[int, asyncio.Lock] = {}
 
     def _get_lock(self, chat_id: int) -> asyncio.Lock:
-        """Returns or creates the per-chat asyncio.Lock."""
-        if chat_id not in self._chat_locks:
-            self._chat_locks[chat_id] = asyncio.Lock()
-        return self._chat_locks[chat_id]
+        """Returns the per-chat asyncio.Lock (created lazily)."""
+        if chat_id not in self._locks:
+            self._locks[chat_id] = asyncio.Lock()
+        return self._locks[chat_id]
 
     async def _mark_inactive(self, telegram_id: int) -> None:
         """Marks a user inactive in PostgreSQL when Telegram returns Forbidden."""
@@ -113,11 +109,8 @@ class ScreenManager:
             await self._bot.delete_message(chat_id=chat_id, message_id=previous_msg_id)
             return
         except TelegramBadRequest as exc:
-            err_lower = str(exc).lower()
-            if any(marker in err_lower for marker in _MESSAGE_NOT_FOUND_MARKERS):
-                return
             logger.debug(
-                "Could not delete screen {} in chat {}, stripping markup: {}",
+                "Cannot delete screen {} in chat {} ({}), falling back to removing markup",
                 previous_msg_id,
                 chat_id,
                 exc,
@@ -125,18 +118,21 @@ class ScreenManager:
         except TelegramForbiddenError:
             await self._mark_inactive(chat_id)
             return
-        except TelegramAPIError as exc:
-            logger.warning("Unexpected error deleting screen {}: {}", previous_msg_id, exc)
-            return
+        except TelegramRetryAfter as exc:
+            await asyncio.sleep(exc.retry_after)
+            try:
+                await self._bot.delete_message(chat_id=chat_id, message_id=previous_msg_id)
+                return
+            except TelegramBadRequest as retry_exc:
+                logger.debug("Retry delete failed for {}: {}", previous_msg_id, retry_exc)
 
-        # Fallback for messages older than Telegram's 48h deletion window: remove stale buttons
         try:
             await self._bot.edit_message_reply_markup(
                 chat_id=chat_id,
                 message_id=previous_msg_id,
                 reply_markup=None,
             )
-        except TelegramAPIError as exc:
+        except TelegramBadRequest as exc:
             logger.debug("Fallback markup strip skipped for {}: {}", previous_msg_id, exc)
 
     async def _safe_send(
@@ -146,7 +142,7 @@ class ScreenManager:
         text: str,
         reply_markup: InlineKeyboardMarkup | None,
     ) -> Message | None:
-        """Sends a message with HTML-safe splitting and RetryAfter / Forbidden handling."""
+        """Sends a text message with HTML-safe splitting and RetryAfter / Forbidden handling."""
         chunks = split_html_text(text)
         last_sent: Message | None = None
         for idx, chunk in enumerate(chunks):
@@ -167,7 +163,7 @@ class ScreenManager:
         text: str,
         reply_markup: InlineKeyboardMarkup | None,
     ) -> Message | None:
-        """Sends a single chunk with one RetryAfter backoff attempt."""
+        """Sends a single text chunk with one RetryAfter backoff attempt."""
         try:
             return await self._bot.send_message(
                 chat_id=chat_id,
@@ -185,6 +181,85 @@ class ScreenManager:
             await self._mark_inactive(chat_id)
             return None
 
+    async def _send_media_once(
+        self,
+        *,
+        chat_id: int,
+        photo: str | InputFile | None,
+        document: str | InputFile | None,
+        caption: str | None,
+        reply_markup: InlineKeyboardMarkup | None,
+    ) -> Message | None:
+        """Sends a photo or document with RetryAfter backoff and Forbidden handling."""
+        try:
+            if photo is not None:
+                return await self._bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo,
+                    caption=caption,
+                    reply_markup=reply_markup,
+                )
+            if document is not None:
+                return await self._bot.send_document(
+                    chat_id=chat_id,
+                    document=document,
+                    caption=caption,
+                    reply_markup=reply_markup,
+                )
+        except TelegramRetryAfter as exc:
+            await asyncio.sleep(exc.retry_after)
+            if photo is not None:
+                return await self._bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo,
+                    caption=caption,
+                    reply_markup=reply_markup,
+                )
+            if document is not None:
+                return await self._bot.send_document(
+                    chat_id=chat_id,
+                    document=document,
+                    caption=caption,
+                    reply_markup=reply_markup,
+                )
+        except TelegramForbiddenError:
+            await self._mark_inactive(chat_id)
+            return None
+        return None
+
+    async def _safe_send_media(
+        self,
+        *,
+        chat_id: int,
+        text: str,
+        photo: str | InputFile | None,
+        document: str | InputFile | None,
+        reply_markup: InlineKeyboardMarkup | None,
+    ) -> Message | None:
+        """Sends photo/document screen, overflowing >1024-char text into follow-up chunks."""
+        if len(text) <= _TELEGRAM_CAPTION_LIMIT:
+            return await self._send_media_once(
+                chat_id=chat_id,
+                photo=photo,
+                document=document,
+                caption=text or None,
+                reply_markup=reply_markup,
+            )
+        media_msg = await self._send_media_once(
+            chat_id=chat_id,
+            photo=photo,
+            document=document,
+            caption=None,
+            reply_markup=None,
+        )
+        if media_msg is None:
+            return None
+        return await self._safe_send(
+            chat_id=chat_id,
+            text=text,
+            reply_markup=reply_markup,
+        )
+
     async def _try_edit_in_place(
         self,
         *,
@@ -193,7 +268,7 @@ class ScreenManager:
         text: str,
         reply_markup: InlineKeyboardMarkup | None,
     ) -> bool:
-        """Attempts to edit an existing screen in place; returns True on success."""
+        """Attempts to edit an existing text screen in place; returns True on success."""
         if len(split_html_text(text)) > 1:
             return False
         try:
@@ -230,27 +305,25 @@ class ScreenManager:
         reply_markup: InlineKeyboardMarkup | None = None,
         source_callback: CallbackQuery | None = None,
         force_new: bool = False,
+        photo: str | InputFile | None = None,
+        document: str | InputFile | None = None,
     ) -> Message | None:
-        """Renders the single active interactive screen for `chat_id`.
+        """Renders the single active interactive screen (text, photo, or document) for `chat_id`."""
+        if photo is not None and document is not None:
+            msg = "Pass either `photo` or `document` to show_screen(), not both"
+            raise ValueError(msg)
 
-        Args:
-            chat_id: Target Telegram chat/user ID.
-            text: Rendered HTML message text.
-            reply_markup: Optional inline keyboard attached to the screen.
-            source_callback: Present when triggered by an inline button press; enables
-                flicker-free in-place editing when the pressed message is the active screen.
-            force_new: Forces deleting the previous screen and sending a fresh one at bottom.
+        has_media = photo is not None or document is not None
 
-        Returns:
-            The active Message if sent anew, or None if edited in place / blocked.
-        """
         async with self._get_lock(chat_id):
             prev_id = await self._load_screen_msg_id(chat_id)
 
             can_edit = (
                 not force_new
+                and not has_media
                 and source_callback is not None
                 and isinstance(source_callback.message, Message)
+                and not _is_media_message(source_callback.message)
                 and (prev_id is None or source_callback.message.message_id == prev_id)
             )
 
@@ -274,11 +347,22 @@ class ScreenManager:
                 and source_callback.message.message_id != prev_id
             ):
                 await self._retire_previous(chat_id, source_callback.message.message_id)
-            sent = await self._safe_send(
-                chat_id=chat_id,
-                text=text,
-                reply_markup=reply_markup,
-            )
+
+            if has_media:
+                sent = await self._safe_send_media(
+                    chat_id=chat_id,
+                    text=text,
+                    photo=photo,
+                    document=document,
+                    reply_markup=reply_markup,
+                )
+            else:
+                sent = await self._safe_send(
+                    chat_id=chat_id,
+                    text=text,
+                    reply_markup=reply_markup,
+                )
+
             if sent is not None:
                 await self._save_screen_msg_id(chat_id, sent.message_id)
             return sent
@@ -289,6 +373,8 @@ class ScreenManager:
         chat_id: int,
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
+        photo: str | InputFile | None = None,
+        document: str | InputFile | None = None,
     ) -> Message | None:
         """Pushes a background/cron interactive screen, retiring any prior active screen."""
         return await self.show_screen(
@@ -296,6 +382,8 @@ class ScreenManager:
             text=text,
             reply_markup=reply_markup,
             force_new=True,
+            photo=photo,
+            document=document,
         )
 
     async def send_notice(
@@ -349,14 +437,18 @@ class Responder:
         *,
         reply_markup: InlineKeyboardMarkup | None = None,
         force_new: bool = False,
+        photo: str | InputFile | None = None,
+        document: str | InputFile | None = None,
     ) -> Message | None:
-        """Renders the active bottom screen for the current chat."""
+        """Renders the active bottom screen (text, photo, or document) for the current chat."""
         return await self._screen_manager.show_screen(
             chat_id=self._chat_id,
             text=text,
             reply_markup=reply_markup,
             source_callback=self._source_callback,
             force_new=force_new,
+            photo=photo,
+            document=document,
         )
 
     async def send_to(

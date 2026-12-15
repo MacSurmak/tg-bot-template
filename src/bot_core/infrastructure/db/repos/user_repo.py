@@ -2,8 +2,8 @@
 
 Responsibility:
     Encapsulates all queries and mutations on the `users` table: lookup, creation,
-    language/timezone updates, active/authorized toggles, debounced `last_seen_at`
-    updates, and paginated listing for the admin panel.
+    language/timezone updates, active/authorized/banned toggles, debounced
+    `last_seen_at` updates, user search by ID/username/name, and paginated listing.
 
 Invariants:
     - Operates strictly on the injected `AsyncSession`.
@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot_core.domain.enums import UserRole
@@ -70,6 +70,7 @@ class UserRepository:
             timezone=timezone,
             is_active=True,
             is_authorized=is_authorized,
+            is_banned=False,
             last_seen_at=datetime.now(tz=UTC),
         )
         self._session.add(user)
@@ -108,6 +109,15 @@ class UserRepository:
         )
         await self._session.execute(stmt)
 
+    async def set_banned(self, telegram_id: int, *, is_banned: bool) -> None:
+        """Updates whether the user is hard-banned across all auth modes."""
+        stmt = (
+            update(User)
+            .where(User.telegram_id == telegram_id)
+            .values(is_banned=is_banned)
+        )
+        await self._session.execute(stmt)
+
     async def touch_last_seen(self, telegram_id: int) -> None:
         """Records the current UTC timestamp as the user's last activity."""
         stmt = (
@@ -118,10 +128,13 @@ class UserRepository:
         await self._session.execute(stmt)
 
     async def get_stats(self) -> UserStats:
-        """Computes total and active user counts."""
+        """Computes total and active non-banned user counts."""
         total = await self._session.scalar(select(func.count(User.id)))
         active = await self._session.scalar(
-            select(func.count(User.id)).where(User.is_active.is_(True))
+            select(func.count(User.id)).where(
+                User.is_active.is_(True),
+                User.is_banned.is_(False),
+            )
         )
         return UserStats(
             total_users=0 if total is None else int(total),
@@ -136,10 +149,34 @@ class UserRepository:
         rows = list((await self._session.scalars(stmt)).all())
         return rows, 0 if total is None else int(total)
 
+    async def search_users(self, query: str, *, limit: int = 10) -> list[User]:
+        """Searches users by exact Telegram ID, `@username`, or `full_name` substring."""
+        cleaned = query.strip()
+        if not cleaned:
+            return []
+
+        handle = cleaned.lstrip("@")
+        pattern = f"%{handle}%"
+        conditions: list[ColumnElement[bool]] = [
+            User.username.ilike(pattern),
+            User.full_name.ilike(pattern),
+        ]
+        if cleaned.isdigit():
+            conditions.insert(0, User.telegram_id == int(cleaned))
+
+        stmt = (
+            select(User)
+            .where(or_(*conditions))
+            .order_by(User.id.asc())
+            .limit(limit)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
     async def list_active_telegram_ids(self) -> list[int]:
-        """Returns Telegram IDs of all active, authorized users for broadcasts."""
+        """Returns Telegram IDs of all active, authorized, non-banned users for broadcasts."""
         stmt = select(User.telegram_id).where(
             User.is_active.is_(True),
             User.is_authorized.is_(True),
+            User.is_banned.is_(False),
         )
         return list((await self._session.scalars(stmt)).all())
