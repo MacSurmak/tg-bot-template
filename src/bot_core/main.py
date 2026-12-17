@@ -39,7 +39,6 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
-from aiogram.utils.callback_answer import CallbackAnswerMiddleware
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from aiohttp import web
 from loguru import logger
@@ -61,6 +60,7 @@ from bot_core.presentation.messaging.screen_manager import ScreenManager
 from bot_core.presentation.middlewares import (
     AuthMiddleware,
     DbSessionMiddleware,
+    InstantCallbackAckMiddleware,
     ThrottlingMiddleware,
     UserContextMiddleware,
 )
@@ -211,7 +211,7 @@ async def run_bot(settings: Settings) -> None:
             throttling_settings=settings.throttling,
         )
     )
-    dp.callback_query.middleware(CallbackAnswerMiddleware())
+    dp.callback_query.middleware(InstantCallbackAckMiddleware())
 
     dp.include_router(build_root_router())
     await set_bot_commands(bot, lexicon)

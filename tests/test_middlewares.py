@@ -1,4 +1,4 @@
-"""Adversarial tests for AuthMiddleware, ThrottlingMiddleware, UserContextMiddleware, and Invites.
+"""Adversarial tests for AuthMiddleware, ThrottlingMiddleware, UserContextMiddleware, InstantCallbackAckMiddleware, and Invites.
 
 Responsibility:
     Verifies:
@@ -9,6 +9,8 @@ Responsibility:
     3. `UserContextMiddleware` provisions users with `username=None` and special
        characters in `full_name`, assigns default timezone, and promotes config admins.
     4. `InviteRepository` strictly enforces single-use redemption and rejects unknown tokens.
+    5. `InstantCallbackAckMiddleware` answers callbacks before running handlers and
+       swallows `TelegramBadRequest` on expired query IDs without aborting the handler.
 
 Invariants:
     - Uses isolated fakeredis and in-memory SQLite fixtures.
@@ -27,7 +29,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram import Bot
-from aiogram.types import CallbackQuery, Chat, Message
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import AnswerCallbackQuery
+from aiogram.types import CallbackQuery, Chat, Message, TelegramObject
 from aiogram.types import User as TgUser
 from redis.asyncio import Redis
 
@@ -40,7 +44,8 @@ from bot_core.infrastructure.db.repos.user_repo import UserRepository
 from bot_core.lexicon.loader import LexiconRegistry
 from bot_core.presentation.messaging.screen_manager import Responder, ScreenManager
 from bot_core.presentation.middlewares.auth import AuthMiddleware
-from bot_core.presentation.middlewares.db import MiddlewareData
+from bot_core.presentation.middlewares.callback_ack import InstantCallbackAckMiddleware
+from bot_core.presentation.middlewares.db import HandlerResult, MiddlewareData
 from bot_core.presentation.middlewares.throttling import ThrottlingMiddleware
 from bot_core.presentation.middlewares.user_context import UserContextMiddleware
 
@@ -214,3 +219,48 @@ async def test_invite_repository_single_use_and_unknown_token(
         assert await inv_repo.redeem(token=invite.token, user_id=user.id) is True
         await session.commit()
         assert await inv_repo.redeem(token=invite.token, user_id=user.id) is False
+
+
+@pytest.mark.asyncio
+async def test_instant_callback_ack_answers_before_handler() -> None:
+    """Answers CallbackQuery BEFORE executing the downstream handler."""
+    order: list[str] = []
+
+    async def fake_answer() -> None:
+        order.append("ack")
+
+    async def fake_handler(
+        _event: TelegramObject,
+        _data: MiddlewareData,
+    ) -> HandlerResult:
+        order.append("handler")
+        return "done"
+
+    cb = MagicMock(spec=CallbackQuery)
+    cb.answer = AsyncMock(side_effect=fake_answer)
+
+    mw = InstantCallbackAckMiddleware()
+    result = await mw(fake_handler, cb, {})
+
+    assert result == "done"
+    assert order == ["ack", "handler"]
+    cb.answer.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_instant_callback_ack_swallows_bad_request() -> None:
+    """Swallows expired-query TelegramBadRequest and still runs the handler."""
+    cb = MagicMock(spec=CallbackQuery)
+    cb.answer = AsyncMock(
+        side_effect=TelegramBadRequest(
+            method=AnswerCallbackQuery(callback_query_id="expired"),
+            message="Bad Request: query is too old",
+        )
+    )
+    next_handler = AsyncMock(return_value="ok")
+
+    mw = InstantCallbackAckMiddleware()
+    result = await mw(next_handler, cb, {})
+
+    assert result == "ok"
+    next_handler.assert_awaited_once()
