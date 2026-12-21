@@ -35,7 +35,7 @@ And from `UserContextMiddleware` per update:
 
 | Forbidden Anti-Pattern | Required Template Pattern |
 | :--- | :--- |
-| Calling `message.answer()`, `bot.send_message()`, or `bot.delete_message()` for interactive UI screens | Always use `await responder.show_screen(text, reply_markup=..., photo=..., document=...)` (or `screen_manager.push_screen(...)` in cron jobs). Use `responder.send_to(...)` ONLY for non-interactive alerts without buttons. |
+| Calling `message.answer()`, `bot.send_message()`, or `bot.delete_message()` for interactive UI screens | Use `await responder.show_screen(...)` (or `screen_manager.push_screen(...)` in cron jobs) for editable navigation screens, `await responder.send_card(...)` for permanent content cards that must never be overwritten, `await responder.edit_message(...)` for targeted in-place card updates, and `responder.send_to(...)` ONLY for non-interactive alerts without buttons. `ScreenManager` retires old screens by stripping inline buttons and never calls `delete_message`. |
 | Opening a 2nd `AsyncSession` in middlewares/filters or writing a global `storage.py` dict | Reuse injected `session: AsyncSession` via a dedicated repository in `infrastructure/db/repos/`. |
 | Calling `Base.metadata.create_all()` at startup | Define models in `domain/<feature>.py`, import in `migrations/env.py`, create Alembic revisions. |
 | Storing `active_screen_msg_id` in PostgreSQL | Keep ephemeral UI state in internal Redis (`RedisKeys` in `infrastructure/redis/client.py`). |
