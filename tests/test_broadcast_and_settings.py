@@ -215,14 +215,14 @@ def test_resolve_db_dsn_uniform_fields_and_url_escaping() -> None:
     """Builds URL-escaped DSN from the 5 uniform DB_* fields and fails fast on missing/bad port."""
     built = resolve_db_dsn(
         {
-            "DB_HOST": "192.168.10.104",
+            "DB_HOST": "192.0.2.10",
             "DB_PORT": "5432",
             "DB_NAME": "bot_db",
             "DB_USER": "bot_user",
             "DB_PASSWORD": "p@ss:w/rd#1",
         }
     )
-    assert built == "postgresql+asyncpg://bot_user:p%40ss%3Aw%2Frd%231@192.168.10.104:5432/bot_db"
+    assert built == "postgresql+asyncpg://bot_user:p%40ss%3Aw%2Frd%231@192.0.2.10:5432/bot_db"
 
     with pytest.raises(StartupValidationError):
         resolve_db_dsn({})

@@ -1,8 +1,8 @@
 """Catch-all fallback router preserving the bottom-anchored active screen invariant.
 
 Responsibility:
-    Intercepts any unhandled text/media message outside active FSM flows, deletes
-    the old interactive screen that scrolled up, and re-renders the main menu at
+    Intercepts any unhandled text/media message outside active FSM flows, retires
+    the old interactive screen's inline buttons, and re-renders the main menu at
     the bottom of the chat with a polite localized hint.
 
 Invariants:

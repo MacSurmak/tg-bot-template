@@ -25,6 +25,7 @@ Handlers and middlewares receive these directly as keyword arguments:
 - `broadcast_service: BroadcastService` (`run()` for HTML text, `run_copy()` for any Telegram media/message)
 - `http_client: httpx.AsyncClient` (shared managed async client; closed on shutdown)
 - `vault: FernetVault | None` (active only when `ENCRYPTION_KEY` is set in `.env`)
+- `chat_coordinator: ChatCoordinator` (optional feature-level DI for burst debounce, single-flight turns, UI epochs, and heavy locks; `application/chat_coordinator.py`)
 
 And from `UserContextMiddleware` per update:
 - `session: AsyncSession`, `user: User`, `lang: str`, `responder: Responder`
@@ -113,7 +114,7 @@ All code in `src/`, `migrations/`, and `tests/` must satisfy `ruff` (configured 
 
 1. Run `make test-docker` (executes inside a clean `python:3.14-slim` container with zero host `.venv` pollution):
    - `ruff check src tests migrations` -> **0 errors**
-   - `mypy src` (`strict = true`) -> **0 errors**
+   - `mypy src tests` (`strict = true`) -> **0 errors**
    - `pytest -v --cov=bot_core --cov-report=term-missing` -> **100% pass** (tests must cover real edge cases using isolated in-memory SQLite + `fakeredis` + `MockBot`, including lexicon parity, >48h fallback, concurrency locks, and error paths — never trivial `assert 1 + 1 == 2` stubs).
-2. If `pyright` is installed in the active environment, verify `pyright src/ migrations/ tests/` -> **0 errors**.
+2. Run `devtool check` (plus `pyright src/ migrations/ tests/` if installed) -> **0 errors**.
 3. Confirm `locales/ru/*.yaml` and `locales/en/*.yaml` have identical keys and `{placeholders}`, and `migrations/versions/` has no unapplied model drift.

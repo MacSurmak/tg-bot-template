@@ -14,7 +14,11 @@ Extension Point:
     Export new repository classes here as domain tables grow.
 """
 
+from __future__ import annotations
+
+from typing import Final
+
 from bot_core.domain.base import Base, TimestampMixin
 from bot_core.infrastructure.db.engine import DatabaseManager
 
-__all__ = ["Base", "DatabaseManager", "TimestampMixin"]
+__all__: Final[tuple[str, ...]] = ("Base", "DatabaseManager", "TimestampMixin")

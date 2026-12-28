@@ -14,6 +14,11 @@ Extension Point:
     Add domain use-case services here (e.g. `MorningDigestService`, `WeatherService`).
 """
 
-from bot_core.application.broadcast import BroadcastReport, BroadcastService
+from __future__ import annotations
 
-__all__ = ["BroadcastReport", "BroadcastService"]
+from typing import Final
+
+from bot_core.application.broadcast import BroadcastReport, BroadcastService
+from bot_core.application.chat_coordinator import ChatCoordinator
+
+__all__: Final[tuple[str, ...]] = ("BroadcastReport", "BroadcastService", "ChatCoordinator")

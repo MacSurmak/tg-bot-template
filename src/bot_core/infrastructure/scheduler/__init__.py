@@ -13,6 +13,10 @@ Extension Point:
     Register business cron jobs in `runner.py` or during `main.py` bootstrap.
 """
 
+from __future__ import annotations
+
+from typing import Final
+
 from bot_core.infrastructure.scheduler.runner import SchedulerManager
 
-__all__ = ["SchedulerManager"]
+__all__: Final[tuple[str, ...]] = ("SchedulerManager",)

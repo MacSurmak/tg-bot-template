@@ -546,7 +546,10 @@ async def cb_create_invite(
     logger.info("Admin {} created invite #{}", user.telegram_id, invite.id)
 
     me = await bot.get_me()
-    bot_username = me.username if me.username is not None else "bot"
+    if not me.username:
+        msg = "Bot account must have a Telegram username to generate invite links"
+        raise RuntimeError(msg)
+    bot_username = me.username
     invite_url = f"https://t.me/{bot_username}?start={INVITE_PAYLOAD_PREFIX}{invite.token}"
     notice = responder.l10n.admin.invite_created.format(invite_url=invite_url)
     await _render_invites_screen(session=session, responder=responder, notice=notice)

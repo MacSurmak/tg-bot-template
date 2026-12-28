@@ -93,3 +93,31 @@ async def test_chat_coordinator_epoch_bumping_and_heavy_guard() -> None:
         async with coord.heavy_guard(99) as nested:
             assert nested is False
     assert coord.is_heavy_busy(99) is False
+
+
+@pytest.mark.asyncio
+async def test_bump_epoch_clears_buffered_pending_texts() -> None:
+    """Navigation epoch bump drops buffered pre-navigation text so it never leaks into the next turn."""
+    coord = ChatCoordinator(debounce_sec=0.05)
+    received: list[str] = []
+
+    async def on_turn(batch: str, epoch: int) -> None:
+        _ = epoch
+        received.append(batch)
+
+    t1 = asyncio.create_task(coord.submit_message(chat_id=10, text="stale draft", on_turn=on_turn))
+    await asyncio.sleep(0.01)
+    coord.bump_epoch(10)
+    await t1
+
+    await coord.submit_message(chat_id=10, text="fresh message", on_turn=on_turn)
+    assert received == ["fresh message"]
+
+
+def test_chat_coordinator_evicts_oldest_idle_slots() -> None:
+    """Coordinator bounds _slots memory by evicting oldest idle entries beyond max_slots."""
+    max_slots = 3
+    coord = ChatCoordinator(debounce_sec=0.0, max_slots=max_slots)
+    for cid in range(1, 7):
+        coord.get_epoch(cid)
+    assert coord.get_epoch(6) == 0

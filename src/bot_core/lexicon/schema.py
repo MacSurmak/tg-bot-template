@@ -104,7 +104,6 @@ class ErrorsLexicon(_LexiconSection):
     access_denied_alert: str = Field(min_length=1)
     user_banned: str = Field(min_length=1)
     user_banned_alert: str = Field(min_length=1)
-    admin_only: str = Field(min_length=1)
     throttling_warning: str = Field(min_length=1)
     callback_locked: str = Field(min_length=1)
     unexpected_error: str = Field(min_length=1)

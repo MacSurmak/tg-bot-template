@@ -14,6 +14,10 @@ Extension Point:
     Inject `vault: FernetVault | None` into handlers/services that store secrets.
 """
 
+from __future__ import annotations
+
+from typing import Final
+
 from bot_core.infrastructure.crypto.fernet import FernetVault
 
-__all__ = ["FernetVault"]
+__all__: Final[tuple[str, ...]] = ("FernetVault",)

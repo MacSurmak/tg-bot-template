@@ -330,7 +330,7 @@ async def test_screen_manager_fails_fast_on_corrupted_redis_screen_id(
         lexicon=test_lexicon,
     )
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="invalid literal"):
         await sm.show_screen(chat_id=1006, text="Corrupted", force_new=True)
 
 

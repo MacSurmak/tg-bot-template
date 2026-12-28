@@ -28,9 +28,9 @@ services:
     profiles: ["local-db"]
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${DB_NAME:-bot_db}
-      POSTGRES_USER: ${DB_USER:-bot_user}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-bot_pass}
+      POSTGRES_DB: ${DB_NAME:?Set DB_NAME in .env}
+      POSTGRES_USER: ${DB_USER:?Set DB_USER in .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:

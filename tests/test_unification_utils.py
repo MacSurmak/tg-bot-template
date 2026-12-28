@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import Final
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -190,10 +191,12 @@ async def test_typing_indicator_enters_and_exits_chat_action() -> None:
     fake_bot = MagicMock(spec=Bot)
     events: list[str] = []
 
+    expected_chat_id: Final[int] = 42
+
     @asynccontextmanager
     async def _fake_typing(*, bot: Bot, chat_id: int) -> AsyncIterator[None]:
         assert bot is fake_bot
-        assert chat_id == 42
+        assert chat_id == expected_chat_id
         events.append("enter")
         try:
             yield
@@ -204,7 +207,7 @@ async def test_typing_indicator_enters_and_exits_chat_action() -> None:
         "bot_core.presentation.messaging.typing.ChatActionSender.typing",
         side_effect=_fake_typing,
     ):
-        async with typing_indicator(bot=fake_bot, chat_id=42):
+        async with typing_indicator(bot=fake_bot, chat_id=expected_chat_id):
             assert events == ["enter"]
 
     assert events == ["enter", "exit"]

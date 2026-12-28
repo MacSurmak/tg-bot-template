@@ -14,7 +14,11 @@ Extension Point:
     Add feature-specific repositories here (e.g. `NicknameRepository`).
 """
 
+from __future__ import annotations
+
+from typing import Final
+
 from bot_core.infrastructure.db.repos.invite_repo import InviteRepository
 from bot_core.infrastructure.db.repos.user_repo import UserRepository, UserStats
 
-__all__ = ["InviteRepository", "UserRepository", "UserStats"]
+__all__: Final[tuple[str, ...]] = ("InviteRepository", "UserRepository", "UserStats")

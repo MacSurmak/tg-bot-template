@@ -14,6 +14,10 @@ Extension Point:
     Add new key helper methods to `RedisKeys` for domain-specific caching.
 """
 
+from __future__ import annotations
+
+from typing import Final
+
 from bot_core.infrastructure.redis.client import RedisKeys, RedisManager
 
-__all__ = ["RedisKeys", "RedisManager"]
+__all__: Final[tuple[str, ...]] = ("RedisKeys", "RedisManager")
