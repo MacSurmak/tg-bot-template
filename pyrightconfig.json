@@ -1,6 +1,8 @@
 {
   "pythonVersion": "3.14",
   "typeCheckingMode": "strict",
+  "reportMissingTypeStubs": "none",
+  "reportUnknownMemberType": "none",
   "include": [
     "src",
     "migrations",

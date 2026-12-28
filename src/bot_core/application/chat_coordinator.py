@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Final
 
@@ -165,7 +165,7 @@ class ChatCoordinator:
         return user_id in self._heavy_busy
 
     @asynccontextmanager
-    async def heavy_guard(self, user_id: int) -> AsyncIterator[bool]:
+    async def heavy_guard(self, user_id: int) -> AsyncGenerator[bool]:
         """Acquires a non-reentrant heavy-action guard for `user_id`."""
         if user_id in self._heavy_busy:
             yield False

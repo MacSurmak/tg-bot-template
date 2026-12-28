@@ -19,7 +19,7 @@ Extension Point:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Final
@@ -194,7 +194,7 @@ async def test_typing_indicator_enters_and_exits_chat_action() -> None:
     expected_chat_id: Final[int] = 42
 
     @asynccontextmanager
-    async def _fake_typing(*, bot: Bot, chat_id: int) -> AsyncIterator[None]:
+    async def _fake_typing(*, bot: Bot, chat_id: int) -> AsyncGenerator[None]:
         assert bot is fake_bot
         assert chat_id == expected_chat_id
         events.append("enter")

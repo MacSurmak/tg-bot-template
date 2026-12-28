@@ -523,7 +523,7 @@ class ScreenManager:
                 await self._save_active_screen(chat_id, None)
                 return None
 
-            if sent is not None and reply_markup is not None:
+            if reply_markup is not None:
                 await self._save_active_screen(
                     chat_id,
                     ActiveScreen(message_id=sent.message_id, editable=False),

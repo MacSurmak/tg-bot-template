@@ -19,7 +19,7 @@ Extension Point:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from aiogram import Bot
@@ -27,7 +27,7 @@ from aiogram.utils.chat_action import ChatActionSender
 
 
 @asynccontextmanager
-async def typing_indicator(*, bot: Bot, chat_id: int) -> AsyncIterator[None]:
+async def typing_indicator(*, bot: Bot, chat_id: int) -> AsyncGenerator[None]:
     """Keeps the native Telegram `typing` chat action active while awaiting work."""
     async with ChatActionSender.typing(bot=bot, chat_id=chat_id):
         yield
